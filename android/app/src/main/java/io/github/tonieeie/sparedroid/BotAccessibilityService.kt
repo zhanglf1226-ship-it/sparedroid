@@ -132,8 +132,7 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         waitFor(8_000) {
-            val root = appRoot() ?: return@waitFor null
-            if (titleMatches(root, chat) && findEditable(root) != null) true else null
+            if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
         } ?: throw CmdError(
             "chat_not_opened",
             "打开后没认出「$chat」的聊天界面（标题不符或没有输入框），已停止，不发送"
@@ -506,9 +505,8 @@ class BotAccessibilityService : AccessibilityService() {
 
     /** 长按菜单常是单独的弹出窗口，不在 rootInActiveWindow 里，要遍历所有窗口找。 */
     private fun findInAllWindows(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        val roots = windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
+        val roots = appRoots()
         for (root in roots) {
-            if (root.packageName?.toString() !in cfg.apps) continue
             var hit: AccessibilityNodeInfo? = null
             TreeDumper.walk(root) { n -> if (hit == null && n.isVisibleToUser && pred(n)) hit = n }
             if (hit != null) return hit
@@ -529,7 +527,7 @@ class BotAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             throw CmdError("launch_failed", "打开 $pkg 失败：${e.message}")
         }
-        waitFor(8_000) { if (rootInActiveWindow?.packageName?.toString() == pkg) true else null }
+        waitFor(8_000) { if (appRoots().any { it.packageName?.toString() == pkg }) true else null }
             ?: throw CmdError("launch_timeout", "$pkg 没有到前台。当前屏幕：${describeForeground()}")
     }
 
@@ -673,12 +671,31 @@ class BotAccessibilityService : AccessibilityService() {
      * secondary accessibility window after a notification opens the chat,
      * while rootInActiveWindow still points at SpareDroid or the launcher.
      */
-    private fun appRoot(): AccessibilityNodeInfo? {
-        rootInActiveWindow?.takeIf { it.packageName?.toString() in cfg.apps }?.let { return it }
-        return windows.asSequence()
-            .mapNotNull { it.root }
-            .firstOrNull { it.packageName?.toString() in cfg.apps && it.isVisibleToUser }
+    /**
+     * Return every controlled-app root currently exposed by AccessibilityService.
+     * On Android 16 the root returned by rootInActiveWindow can be a stale,
+     * childless shell while the real WeChat content is in a secondary window.
+     * Do not require the window root itself to report visibleToUser. That flag
+     * is unreliable for secondary windows even when their descendants are
+     * visible and actionable.
+     */
+    private fun appRoots(): List<AccessibilityNodeInfo> {
+        val roots = buildList {
+            rootInActiveWindow?.let { add(it) }
+            windows.forEach { it.root?.let(::add) }
+        }
+        return roots
+            .filter { it.packageName?.toString() in cfg.apps }
+            .onEach { runCatching { it.refresh() } }
+            .distinctBy { it.windowId }
     }
+
+    private fun appRoot(): AccessibilityNodeInfo? =
+        appRoots().maxByOrNull { root ->
+            var visible = 0
+            TreeDumper.walk(root) { node -> if (node.isVisibleToUser) visible++ }
+            visible * 10_000 + root.childCount
+        }
 
     private fun screenSize(): String {
         val m = resources.displayMetrics
