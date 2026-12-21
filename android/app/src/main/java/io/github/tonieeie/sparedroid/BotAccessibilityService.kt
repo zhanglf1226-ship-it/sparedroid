@@ -704,9 +704,23 @@ class BotAccessibilityService : AccessibilityService() {
         appRoots().forEach { root ->
             var nodes = 0
             var visible = 0
+            val samples = org.json.JSONArray()
             TreeDumper.walk(root) { node ->
                 nodes++
                 if (node.isVisibleToUser) visible++
+                if (samples.length() < 20 && (node.isVisibleToUser || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    samples.put(JSONObject().apply {
+                        put("class", node.className?.toString()?.substringAfterLast('.'))
+                        put("text", node.text?.toString()?.take(120))
+                        put("desc", node.contentDescription?.toString()?.take(120))
+                        put("id", node.viewIdResourceName)
+                        put("editable", node.isEditable)
+                        put("visible", node.isVisibleToUser)
+                        put("bounds", "${r.left},${r.top},${r.right},${r.bottom}")
+                    })
+                }
             }
             put(JSONObject().apply {
                 put("package", root.packageName?.toString())
@@ -715,6 +729,7 @@ class BotAccessibilityService : AccessibilityService() {
                 put("nodes", nodes)
                 put("visible_nodes", visible)
                 put("root_visible", root.isVisibleToUser)
+                put("samples", samples)
             })
         }
     }
