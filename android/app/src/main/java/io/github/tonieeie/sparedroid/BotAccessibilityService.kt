@@ -125,15 +125,23 @@ class BotAccessibilityService : AccessibilityService() {
                 ).toBundle()
         } else null
 
-        try {
-            entry.intent.send(this, 0, null, null, null, null, opts)
-        } catch (e: PendingIntent.CanceledException) {
-            throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+        // Android 16 can deliver a notification PendingIntent while the app
+        // process is resumed but before its chat Activity is attached. A
+        // single send then leaves a five-node shell root. Retry the same
+        // owner-provided intent after short waits, never guessing a UI click.
+        var opened = false
+        repeat(3) { attempt ->
+            if (opened) return@repeat
+            try {
+                entry.intent.send(this, 0, null, null, null, null, opts)
+            } catch (e: PendingIntent.CanceledException) {
+                throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+            }
+            opened = waitFor(if (attempt == 0) 4_000 else 3_000) {
+                if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
+            } ?: false
         }
-
-        waitFor(8_000) {
-            if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
-        } ?: throw CmdError(
+        if (!opened) throw CmdError(
             "chat_not_opened",
             "打开后没认出「$chat」的聊天界面（标题不符或没有输入框），已停止，不发送"
         )
