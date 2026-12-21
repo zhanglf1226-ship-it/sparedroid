@@ -65,7 +65,7 @@ object CommandRunner {
 
     /** 往通知的回复框里填字并提交 —— 跟在通知栏里直接回复一样。发出后系统不给回执，只能报"已提交"。 */
     private fun quickReply(ctx: Context, action: android.app.Notification.Action, text: String) {
-        val inputs = action.remoteInputs ?: throw CmdError("no_quick_reply", "通知的回复按钮没有输入框")
+        val inputs = action.remoteInputs?.filter { it.allowFreeFormInput }?.toTypedArray() ?: throw CmdError("no_quick_reply", "通知的回复按钮没有输入框")
         val intent = android.content.Intent()
         val bundle = android.os.Bundle().apply { inputs.forEach { putCharSequence(it.resultKey, text) } }
         android.app.RemoteInput.addResultsToIntent(inputs, intent, bundle)
@@ -115,6 +115,16 @@ object CommandRunner {
                 val text = args.getString("text")
                 if (text.isBlank()) throw CmdError("empty_text", "要发送的内容为空")
                 // 服务器给了应用包名就只找那个应用里的会话（WhatsApp 和企业微信里可能有同名的会话）
+                if (type == "quick_reply" && args.has("echo_route")) {
+                    val pkg = args.getString("app")
+                    if (pkg != "com.tencent.mm" || pkg !in cfg.apps || text.length > 4000)
+                        throw CmdError("invalid_route", "快捷回复目标不符")
+                    val action = EchoRoutes.take(args.getString("echo_route"), chat)
+                        ?: throw CmdError("stale_route", "通知已被替换或失效")
+                    quickReply(ctx, action, text)
+                    result.put("method", "quick_reply").put("ok", true)
+                    return
+                }
                 val entry = ChatRegistry.get(chat, args.optString("app").ifEmpty { null })
                 if (entry?.reply != null) {
                     quickReply(ctx, entry.reply, text)

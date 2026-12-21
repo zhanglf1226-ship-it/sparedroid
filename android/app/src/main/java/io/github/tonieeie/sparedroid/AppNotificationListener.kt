@@ -26,7 +26,12 @@ class AppNotificationListener : NotificationListenerService() {
         KeepAliveService.ensureRunning(this)
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        EchoRoutes.remove(sbn.key)
+    }
+
     override fun onListenerDisconnected() {
+        EchoRoutes.clear()
         Status.listenerConnected = false
         Status.error("通知监听被系统断开")
     }
@@ -42,6 +47,7 @@ class AppNotificationListener : NotificationListenerService() {
 
     private fun handle(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
+        EchoRoutes.remove(sbn.key)
         // 分组摘要通知（"3 个会话的 10 条消息"）没有具体内容，跳过。
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
 
@@ -62,7 +68,12 @@ class AppNotificationListener : NotificationListenerService() {
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
         if (chat != null && n.contentIntent != null) ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName)
 
+        val route = if (sbn.packageName == "com.tencent.mm" && !chat.isNullOrBlank()) {
+            EchoRoutes.update(sbn, chat, mentioned && "quick_reply" in cfg.features)
+        } else null
+
         val payload = JSONObject().apply {
+            put("echo_route", route)
             put("key", sbn.key)
             put("package", sbn.packageName)
             put("post_time", sbn.postTime)
