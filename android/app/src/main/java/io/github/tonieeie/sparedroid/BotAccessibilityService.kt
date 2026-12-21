@@ -140,18 +140,20 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     fun readScreen(): JSONObject {
-        val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         return JSONObject().apply {
             put("screen", screenSize())
+            val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
             put("nodes", TreeDumper.flat(root))
+            put("root_diagnostics", rootDiagnostics())
         }
     }
 
     fun dumpTree(): JSONObject {
-        val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         return JSONObject().apply {
             put("screen", screenSize())
+            val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
             put("tree", TreeDumper.tree(root))
+            put("root_diagnostics", rootDiagnostics())
         }
     }
 
@@ -692,10 +694,30 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun appRoot(): AccessibilityNodeInfo? =
         appRoots().maxByOrNull { root ->
-            var visible = 0
-            TreeDumper.walk(root) { node -> if (node.isVisibleToUser) visible++ }
-            visible * 10_000 + root.childCount
+            var nodes = 0
+            TreeDumper.walk(root) { nodes++ }
+            nodes
         }
+
+    /** Compact evidence for Android builds where a secondary root is exposed late. */
+    private fun rootDiagnostics(): org.json.JSONArray = org.json.JSONArray().apply {
+        appRoots().forEach { root ->
+            var nodes = 0
+            var visible = 0
+            TreeDumper.walk(root) { node ->
+                nodes++
+                if (node.isVisibleToUser) visible++
+            }
+            put(JSONObject().apply {
+                put("package", root.packageName?.toString())
+                put("window_id", root.windowId)
+                put("child_count", root.childCount)
+                put("nodes", nodes)
+                put("visible_nodes", visible)
+                put("root_visible", root.isVisibleToUser)
+            })
+        }
+    }
 
     private fun screenSize(): String {
         val m = resources.displayMetrics
