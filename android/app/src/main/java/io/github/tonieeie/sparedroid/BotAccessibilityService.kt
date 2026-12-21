@@ -42,6 +42,8 @@ class BotAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var cfg: Config
     private var lastAutoDumpAt = 0L
+    private val recentTargetEvents = java.util.ArrayDeque<JSONObject>()
+    @Volatile private var lastOpenTrace: org.json.JSONArray = org.json.JSONArray()
 
     override fun onServiceConnected() {
         cfg = Config(this)
@@ -82,6 +84,7 @@ class BotAccessibilityService : AccessibilityService() {
     private fun onEvent(e: AccessibilityEvent) {
         if (e.packageName?.toString() !in cfg.apps) return
         Status.lastWeComEventAt = System.currentTimeMillis()
+        runCatching { recordTargetEvent(e) }
 
         // 侦察模式：每换一个界面，等内容加载完再导出整棵树。执行指令期间不导，免得刷屏。
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -130,17 +133,34 @@ class BotAccessibilityService : AccessibilityService() {
         // single send then leaves a five-node shell root. Retry the same
         // owner-provided intent after short waits, never guessing a UI click.
         var opened = false
+        val trace = org.json.JSONArray()
         repeat(3) { attempt ->
             if (opened) return@repeat
+            val startedAt = System.currentTimeMillis()
+            var sendStatus = "sent"
             try {
                 entry.intent.send(this, 0, null, null, null, null, opts)
             } catch (e: PendingIntent.CanceledException) {
-                throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+                if (attempt == 0) {
+                    throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+                }
+                sendStatus = "canceled_on_retry"
             }
             opened = waitFor(if (attempt == 0) 4_000 else 3_000) {
                 if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
             } ?: false
+            val snapshotRoots = appRoots()
+            trace.put(JSONObject().apply {
+                put("attempt", attempt)
+                put("send_status", sendStatus)
+                put("elapsed_ms", System.currentTimeMillis() - startedAt)
+                put("app_roots", snapshotRoots.size)
+                put("max_nodes", snapshotRoots.maxOfOrNull { countNodes(it) } ?: 0)
+                put("title_matched", snapshotRoots.any { titleMatches(it, chat) })
+                put("editable_found", snapshotRoots.any { findEditable(it) != null })
+            })
         }
+        lastOpenTrace = trace
         if (!opened) throw CmdError(
             "chat_not_opened",
             "打开后没认出「$chat」的聊天界面（标题不符或没有输入框），已停止，不发送"
@@ -153,6 +173,18 @@ class BotAccessibilityService : AccessibilityService() {
             val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
             put("nodes", TreeDumper.flat(root))
             put("root_diagnostics", rootDiagnostics())
+            put("diagnostics_context", diagnosticsContext())
+        }
+    }
+
+    /** Error-path diagnostic snapshot; never throws when target app is not in foreground. */
+    fun readErrorScreen(): JSONObject {
+        return JSONObject().apply {
+            put("screen", screenSize())
+            val root = appRoot()
+            put("nodes", if (root != null) TreeDumper.flat(root) else org.json.JSONArray())
+            put("root_diagnostics", rootDiagnostics())
+            put("diagnostics_context", diagnosticsContext())
         }
     }
 
@@ -162,6 +194,7 @@ class BotAccessibilityService : AccessibilityService() {
             val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
             put("tree", TreeDumper.tree(root))
             put("root_diagnostics", rootDiagnostics())
+            put("diagnostics_context", diagnosticsContext())
         }
     }
 
@@ -689,47 +722,93 @@ class BotAccessibilityService : AccessibilityService() {
      * is unreliable for secondary windows even when their descendants are
      * visible and actionable.
      */
-    private fun appRoots(): List<AccessibilityNodeInfo> {
-        val roots = buildList {
-            rootInActiveWindow?.let { add(it) }
-            windows.forEach { it.root?.let(::add) }
+    private fun recordTargetEvent(e: AccessibilityEvent) {
+        val src = runCatching { e.source }.getOrNull()
+        val item = JSONObject().apply {
+            put("ts", System.currentTimeMillis())
+            put("type", AccessibilityEvent.eventTypeToString(e.eventType))
+            put("package", e.packageName?.toString())
+            put("class", e.className?.toString())
+            put("window_id", e.windowId)
+            put("text_count", e.text?.size ?: 0)
+            if (src != null) {
+                put("source_class", src.className?.toString()?.substringAfterLast('.'))
+                put("source_id", src.viewIdResourceName)
+                put("source_children", src.childCount)
+                put("source_visible", src.isVisibleToUser)
+                put("source_important", src.isImportantForAccessibility)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    put("source_sensitive", src.isAccessibilityDataSensitive)
+                }
+            }
         }
-        return roots
+        synchronized(recentTargetEvents) {
+            if (recentTargetEvents.size >= 12) recentTargetEvents.removeFirst()
+            recentTargetEvents.addLast(item)
+        }
+    }
+
+    private fun countNodes(root: AccessibilityNodeInfo): Int {
+        var nodes = 0
+        TreeDumper.walk(root) { nodes++ }
+        return nodes
+    }
+
+    private fun appRoots(): List<AccessibilityNodeInfo> {
+        val candidates = buildList {
+            windows.forEach { it.root?.let(::add) }
+            rootInActiveWindow?.let { add(it) }
+        }
             .filter { it.packageName?.toString() in cfg.apps }
             .onEach { runCatching { it.refresh() } }
-            .distinctBy { it.windowId }
+        return candidates
+            .groupBy { it.windowId }
+            .values
+            .map { sameWindow -> sameWindow.maxBy { countNodes(it) } }
     }
 
     private fun appRoot(): AccessibilityNodeInfo? =
-        appRoots().maxByOrNull { root ->
-            var nodes = 0
-            TreeDumper.walk(root) { nodes++ }
-            nodes
-        }
+        appRoots().maxByOrNull { countNodes(it) }
 
-    /** Compact evidence for Android builds where a secondary root is exposed late. */
+    /** Compact evidence for Android builds where a secondary root is exposed late or stripped. */
     private fun rootDiagnostics(): org.json.JSONArray = org.json.JSONArray().apply {
         appRoots().forEach { root ->
             var nodes = 0
             var visible = 0
             val samples = org.json.JSONArray()
-            TreeDumper.walk(root) { node ->
+            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+                if (nodes >= 3000) return
                 nodes++
                 if (node.isVisibleToUser) visible++
-                if (samples.length() < 20 && (node.isVisibleToUser || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())) {
+                val includeSample = depth <= 1 ||
+                    node.isVisibleToUser ||
+                    node.isEditable ||
+                    !node.text.isNullOrBlank() ||
+                    !node.contentDescription.isNullOrBlank()
+                if (samples.length() < 25 && includeSample) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     samples.put(JSONObject().apply {
+                        put("depth", depth)
                         put("class", node.className?.toString()?.substringAfterLast('.'))
                         put("text", node.text?.toString()?.take(120))
                         put("desc", node.contentDescription?.toString()?.take(120))
                         put("id", node.viewIdResourceName)
+                        put("child_count", node.childCount)
                         put("editable", node.isEditable)
                         put("visible", node.isVisibleToUser)
+                        put("important", node.isImportantForAccessibility)
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            put("sensitive", node.isAccessibilityDataSensitive)
+                        }
                         put("bounds", "${r.left},${r.top},${r.right},${r.bottom}")
                     })
                 }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { visit(it, depth + 1) }
+                }
             }
+            visit(root, 0)
             put(JSONObject().apply {
                 put("package", root.packageName?.toString())
                 put("window_id", root.windowId)
@@ -737,9 +816,56 @@ class BotAccessibilityService : AccessibilityService() {
                 put("nodes", nodes)
                 put("visible_nodes", visible)
                 put("root_visible", root.isVisibleToUser)
+                put("root_important", root.isImportantForAccessibility)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    put("root_sensitive", root.isAccessibilityDataSensitive)
+                }
                 put("samples", samples)
             })
         }
+    }
+
+    private fun diagnosticsContext(): JSONObject = JSONObject().apply {
+        val active = rootInActiveWindow
+        if (active != null) {
+            put("active_window", JSONObject().apply {
+                put("package", active.packageName?.toString())
+                put("window_id", active.windowId)
+                put("child_count", active.childCount)
+                put("root_visible", active.isVisibleToUser)
+            })
+        }
+        put("all_windows", org.json.JSONArray().apply {
+            windows.forEach { w ->
+                val r = runCatching { w.root }.getOrNull()
+                val pkg = r?.packageName?.toString()
+                put(JSONObject().apply {
+                    put("id", w.id)
+                    put("type", w.type)
+                    put("layer", w.layer)
+                    put("active", w.isActive)
+                    put("focused", w.isFocused)
+                    if (pkg in cfg.apps) {
+                        put("title", w.title?.toString()?.take(80))
+                    }
+                    put("root_package", pkg)
+                    put("root_class", r?.className?.toString()?.substringAfterLast('.'))
+                    put("root_children", r?.childCount ?: -1)
+                    put("root_visible", r?.isVisibleToUser ?: false)
+                })
+            }
+        })
+        val now = System.currentTimeMillis()
+        put("recent_events", org.json.JSONArray().apply {
+            synchronized(recentTargetEvents) {
+                recentTargetEvents.forEach { ev ->
+                    put(JSONObject(ev.toString()).apply {
+                        put("age_ms", now - ev.optLong("ts", now))
+                    })
+                }
+            }
+        })
+        put("open_trace", lastOpenTrace)
     }
 
     private fun screenSize(): String {
@@ -757,7 +883,7 @@ class BotAccessibilityService : AccessibilityService() {
         val r = Rect()
         TreeDumper.walk(root) { n ->
             if (hit) return@walk
-            val t = n.text?.toString()?.trim() ?: return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
             n.getBoundsInScreen(r)
             if (r.top < limit && titleNameMatches(t, chat)) hit = true
         }

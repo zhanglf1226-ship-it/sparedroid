@@ -209,7 +209,7 @@ object CommandRunner {
         } catch (e: CmdError) {
             result.put("ok", false).put("error", e.code).put("message", e.message)
             // 失败时顺手带上当前界面，服务器那边能看出卡在哪
-            runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
+            runCatching { svc?.readErrorScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
         } catch (e: Throwable) {
             result.put("ok", false).put("error", "exception").put("message", e.toString())
         } finally {
