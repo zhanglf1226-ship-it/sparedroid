@@ -732,18 +732,48 @@ class BotAccessibilityService : AccessibilityService() {
     /**
      * 标题栏（屏幕顶部 15% 内）有一行字是会话名，允许带成员数后缀 "群名(8)"，
      * 也允许被企业微信截短的长群名，规则见 [titleNameMatches]。
+     *
+     * 微信 8.0.52+ 在 1:1 单聊页常隐藏顶栏标题 TextView（顶栏只剩「更多信息」按钮），
+     * 此时在确认顶栏无其他冲突标题文字的前提下，用左侧来信头像（"<chat>头像"）兜底核验。
      */
     private fun titleMatches(root: AccessibilityNodeInfo, chat: String): Boolean {
-        val limit = resources.displayMetrics.heightPixels * 0.15
+        val m = resources.displayMetrics
+        val limit = m.heightPixels * 0.15
         var hit = false
+        var headerBottom = (m.heightPixels * 0.11).toInt()
         val r = Rect()
         TreeDumper.walk(root) { n ->
             if (hit) return@walk
             val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
             n.getBoundsInScreen(r)
-            if (r.top < limit && titleNameMatches(t, chat)) hit = true
+            if (r.top < limit && titleNameMatches(t, chat)) {
+                hit = true
+                return@walk
+            }
+            val desc = n.contentDescription?.toString()?.trim()
+            if (r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
+                headerBottom = r.bottom
+            }
         }
-        return hit
+        if (hit) return true
+        if (root.packageName?.toString() != "com.tencent.mm") return false
+
+        val halfWidth = m.widthPixels / 2
+        val headerTexts = mutableListOf<String>()
+        val leftAvatarOwners = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return@walk
+            val text = n.text?.toString()?.trim()
+            if (!text.isNullOrEmpty() && r.centerY() < headerBottom) {
+                headerTexts.add(text)
+            }
+            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
+            }
+        }
+        return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
     }
 
     /** 屏幕上恰好一个可见的可编辑框才算数；多于一个说明不在普通聊天界面。 */

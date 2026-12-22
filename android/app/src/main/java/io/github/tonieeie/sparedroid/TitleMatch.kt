@@ -5,6 +5,7 @@ const val MIN_TITLE_PREFIX = 8
 
 private val MEMBER_COUNT = Regex("""\s*[(（]\d+[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
+private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
 
 /**
  * 聊天界面标题栏的一行字是不是会话 [chat]。纯函数，不碰界面，方便单独测。
@@ -22,4 +23,37 @@ fun titleNameMatches(title: String, chat: String): Boolean {
     if (t == chat || t.startsWith("$chat(") || t.startsWith("$chat（")) return true
     val stem = t.replace(MEMBER_COUNT, "").replace(TRAILING_ELLIPSIS, "")
     return stem.length >= MIN_TITLE_PREFIX && stem.length < chat.length && chat.startsWith(stem)
+}
+
+/**
+ * 从微信聊天页头像控件的 contentDescription 提取发送者名字（如 "0xFehling头像" → "0xFehling"）。
+ * 非头像节点返回 null。
+ */
+fun extractAvatarOwner(desc: String?): String? {
+    val d = desc?.trim().orEmpty()
+    if (d.isEmpty()) return null
+    for (suffix in AVATAR_SUFFIXES) {
+        if (d.endsWith(suffix) && d.length > suffix.length) {
+            return d.dropLast(suffix.length).trim().ifEmpty { null }
+        }
+    }
+    return null
+}
+
+/**
+ * 微信 8.0.52+ 在 1:1 单聊页常不把顶栏联系人名暴露成无障碍 TextView，
+ * 但左侧收到的消息头像（contentDescription = "<联系人>头像"）仍会完整保留。
+ *
+ * 严格兜底条件（全部满足才放行，防止群聊或串人误发）：
+ *  1. 顶栏操作条内没有不匹配的标题文字（有标题必须走常规标题匹配）；
+ *  2. 左侧来信区至少出现 1 个头像，且全部左侧头像均精确属于 [chat]。
+ */
+fun dmAvatarsMatchChat(
+    headerTexts: List<String>,
+    leftAvatarOwners: List<String>,
+    chat: String,
+): Boolean {
+    if (chat.isEmpty() || leftAvatarOwners.isEmpty()) return false
+    if (headerTexts.any { it.isNotBlank() }) return false
+    return leftAvatarOwners.all { it == chat }
 }
