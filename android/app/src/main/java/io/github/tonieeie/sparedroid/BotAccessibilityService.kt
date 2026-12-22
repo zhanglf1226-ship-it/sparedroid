@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
+import java.util.concurrent.ThreadLocalRandom
 
 class CmdError(val code: String, message: String) : Exception(message)
 
@@ -164,12 +165,23 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun humanPause(minMs: Long, maxMs: Long) {
+        val lo = minMs.coerceAtLeast(0L)
+        val hi = maxMs.coerceAtLeast(lo)
+        val delay = if (hi > lo) ThreadLocalRandom.current().nextLong(lo, hi + 1) else lo
+        if (delay > 0L) Thread.sleep(delay)
+    }
+
     fun sendText(text: String, sendLabel: String = "发送") {
+        // 打开聊天页后先自然停留片刻，模拟人眼扫一眼消息再点输入框。
+        humanPause(900, 1_900)
+
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         val input = findEditable(root)
             ?: throw CmdError("no_input", "没找到输入框（可能处于语音输入模式）")
 
         input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        humanPause(350, 750)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -178,6 +190,13 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // 填字后"发送"按钮才会出现（空输入框时那个位置是"+"）。
+        waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
+            ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
+
+        // 按字数增加拟人输入/核对停顿，避免“瞬贴秒发”触发风控；停顿后重新获取按钮节点防止失效。
+        val baseReviewMs = (1_400L + text.length.toLong() * 24L).coerceIn(1_600L, 5_200L)
+        humanPause((baseReviewMs * 0.8).toLong(), (baseReviewMs * 1.25).toLong())
+
         val sendBtn = waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
             ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
         if (!click(sendBtn)) throw CmdError("click_failed", "点「$sendLabel」失败")
@@ -189,6 +208,9 @@ class BotAccessibilityService : AccessibilityService() {
             val now = e.text?.toString().orEmpty()
             if (now != text) true else null
         } ?: throw CmdError("send_unconfirmed", "点了发送但输入框没清空，不确定是否发出 —— 请人工看一眼")
+
+        // 发送完成后在聊天页自然停留几秒，避免发完 50ms 内直接切走。
+        humanPause(2_500, 5_500)
     }
 
     fun goHome() {

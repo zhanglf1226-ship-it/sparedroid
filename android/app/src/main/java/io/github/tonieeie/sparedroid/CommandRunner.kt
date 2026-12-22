@@ -3,6 +3,7 @@ package io.github.tonieeie.sparedroid
 import android.content.Context
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadLocalRandom
 
 /**
  * 执行服务器下发的指令。单线程串行：同一时刻只有一个指令在操作企业微信界面，
@@ -180,7 +181,8 @@ object CommandRunner {
                     val chat = args.getString("chat")
                     touchedUi = true
                     svc.openChat(chat, args.optString("app"))
-                    Thread.sleep(500) // 等消息列表渲染完
+                    // 等消息列表渲染完并自然停留片刻，避免闪进闪退
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)
                     result.put("screen", svc.readScreen())
                 }
@@ -213,9 +215,14 @@ object CommandRunner {
         } catch (e: Throwable) {
             result.put("ok", false).put("error", "exception").put("message", e.toString())
         } finally {
-            // 操作完回桌面：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
+            // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
+            // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
             if (touchedUi && args.optBoolean("return_home", true)) {
                 runCatching {
+                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "snapshot")) {
+                        svc?.back()
+                        Thread.sleep(ThreadLocalRandom.current().nextLong(1_400, 2_801))
+                    }
                     // 前台待命开着就回自己的页面（防止被系统当成闲置后台杀掉），否则照旧回桌面
                     if (Config(ctx).standby) svc?.backToStandby() else svc?.goHome()
                     Thread.sleep(500)
