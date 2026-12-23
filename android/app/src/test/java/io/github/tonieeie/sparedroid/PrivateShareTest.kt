@@ -49,6 +49,12 @@ class PrivateShareTest {
         gate.record("owner", "owner", "other", false, 901)
         assertFalse(gate.matches("owner", 1000))
         gate.record("owner", "owner", PrivateShare.WECHAT, false, 902)
+        assertFalse(gate.matches("owner", 1000))
+    }
+
+    @Test fun explicitPrivateWithoutConflict() {
+        val gate = PrivateShare.NoticeGate()
+        gate.record("owner", "owner", PrivateShare.WECHAT, false, 902)
         assertTrue(gate.matches("owner", 1000))
         assertFalse(gate.matches("owner", 901))
         assertFalse(gate.matches("owner", 90_000_000))

@@ -21,6 +21,7 @@ import org.json.JSONObject
 class AppNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
+        PrivateShare.notices.clear()
         Status.listenerConnected = true
         Uploader.start(this)
         KeepAliveService.ensureRunning(this)
@@ -62,8 +63,9 @@ class AppNotificationListener : NotificationListenerService() {
 
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
         if (chat != null && sbn.packageName == PrivateShare.WECHAT) {
+            @Suppress("DEPRECATION")
             val group = if (android.os.Build.VERSION.SDK_INT >= 28)
-                ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, true) else null
+                ex.get(Notification.EXTRA_IS_GROUP_CONVERSATION) as? Boolean else null
             PrivateShare.notices.record(cfg.mediaOwner, chat, n.contentIntent?.creatorPackage,
                 group, sbn.postTime)
         }

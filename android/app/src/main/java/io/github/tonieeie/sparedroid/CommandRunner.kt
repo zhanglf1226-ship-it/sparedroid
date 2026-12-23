@@ -171,6 +171,7 @@ object CommandRunner {
                     val pkg = args.optString("package", WEWORK_PACKAGE)
                     val endpoint = cfg.endpoint
                     fun checkPrivateRoute() {
+                        if (privateShare) Features.require(cfg, Features.forCommand(type, args))
                         if (privateShare && (pkg !in cfg.apps || endpoint != cfg.endpoint ||
                             !PrivateShare.notices.matches(chat, System.currentTimeMillis()) ||
                             !PrivateShare.authorized(cfg.mediaOwner, chat, pkg, path, id,
@@ -192,6 +193,7 @@ object CommandRunner {
                     } else name
                     val file = java.io.File(dir, localName)
                     if (privateShare) {
+                        checkPrivateRoute()
                         Http.download("$endpoint/$path", cfg.token, file,
                             PrivateShare.MAX_BYTES.toLong(), privateShare = true)
                     } else {
@@ -207,12 +209,11 @@ object CommandRunner {
                     }
                     if (privateShare) {
                         checkPrivateRoute()
-                        Features.require(cfg, Features.forCommand(type, args))
                     } else result.put("chat", chat).put("filename", name).put("size", file.length())
                     touchedUi = true
                     val detail = svc.shareFile(file, chat, args.optString("caption").ifBlank { null },
                                                args.optString("package", WEWORK_PACKAGE),
-                                               args.optString("send_label", "发送"))
+                                               args.optString("send_label", "发送"), ::checkPrivateRoute)
                     if (privateShare) {
                         result.put("delivery_stage", "manual_confirmation_unverified")
                     } else result.put("share", detail)

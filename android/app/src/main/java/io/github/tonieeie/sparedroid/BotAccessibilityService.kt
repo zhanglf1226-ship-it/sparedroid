@@ -321,7 +321,7 @@ class BotAccessibilityService : AccessibilityService() {
      * [caption] 填进确认弹窗的留言框（有的话），跟文件一起发出。
      */
     fun shareFile(file: java.io.File, chat: String, caption: String?,
-                  pkg: String = WEWORK_PACKAGE, sendLabel: String = "发送"): JSONObject {
+                  pkg: String, sendLabel: String, checkRoute: () -> Unit): JSONObject {
         if (pkg !in cfg.apps) throw CmdError("not_allowed_app", "$pkg 不在受控应用列表里")
         val detail = JSONObject()
         val uri = FileShareProvider.uriFor(file)
@@ -356,6 +356,7 @@ class BotAccessibilityService : AccessibilityService() {
         detail.put("share_target", chosen.activityInfo.name)
         intent.setClassName(chosen.activityInfo.packageName, chosen.activityInfo.name)
 
+        checkRoute()
         try {
             startActivity(intent)
         } catch (e: Exception) {
@@ -374,11 +375,12 @@ class BotAccessibilityService : AccessibilityService() {
         )
 
         // 2. 先在最近聊天里找；没有再搜
+        checkRoute()
         var hits = appRoot()?.let { chatMatches(it, chat) } ?: emptyList()
         detail.put("found_in", "recent")
         if (hits.isEmpty()) {
             detail.put("found_in", "search")
-            hits = searchChat(chat)
+            hits = searchChat(chat, checkRoute)
         }
         if (hits.isEmpty()) throw CmdError("chat_not_found", "「选择聊天」里找不到名为「$chat」的会话，未发送")
         if (hits.size > 1) throw CmdError("chat_ambiguous", "有 ${hits.size} 个会话都叫「$chat」，分不清，未发送")
@@ -391,6 +393,7 @@ class BotAccessibilityService : AccessibilityService() {
                 !PrivateShare.notices.matches(chat, System.currentTimeMillis()))) {
             throw CmdError("invalid_private_route", "附件私聊授权已失效")
         }
+        checkRoute()
         if (!click(hits[0])) throw CmdError("click_failed", "点选「$chat」失败")
 
         // 3. 确认弹窗：核对群名，填留言，点发送
@@ -495,15 +498,17 @@ class BotAccessibilityService : AccessibilityService() {
         return hit
     }
 
-    private fun searchChat(chat: String): List<AccessibilityNodeInfo> {
+    private fun searchChat(chat: String, checkRoute: () -> Unit): List<AccessibilityNodeInfo> {
         val root = appRoot() ?: return emptyList()
         val entry = findSearchEntry(root) ?: throw CmdError("no_search", "「选择聊天」里没找到搜索框")
         if (!entry.isEditable) {
+            checkRoute()
             click(entry)
             Thread.sleep(600)
         }
         val box = waitFor(3_000) { appRoot()?.let { findEditable(it) } }
             ?: throw CmdError("no_search", "点了搜索但没出现输入框")
+        checkRoute()
         box.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, chat) }

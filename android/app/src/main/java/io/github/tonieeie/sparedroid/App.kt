@@ -5,6 +5,7 @@ import android.app.Application
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        PrivateShare.initialize(noBackupFilesDir)
         Diagnostics.installCrashRecorder(this)
         Http.certPin = Config(this).certPin
         Uploader.start(this)
