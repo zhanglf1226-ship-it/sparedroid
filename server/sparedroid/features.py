@@ -13,6 +13,7 @@ FEATURES: dict[str, tuple[str, bool]] = {
     "reply": ("reply with text", True),
     "quote": ("quote replies", True),
     "quick_reply": ("reply from the notification, without opening the app", True),
+    "receive_files": ("receive manually shared files", False),
     "files": ("send files", True),
     "images": ("send images", True),
     "read": ("read the screen", True),

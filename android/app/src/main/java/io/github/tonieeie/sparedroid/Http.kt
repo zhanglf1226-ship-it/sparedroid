@@ -53,16 +53,44 @@ object Http {
         return conn
     }
 
+    fun uploadAttachment(endpoint: String, token: String, id: String, ext: String, data: ByteArray) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        val conn = open("$endpoint/attachments/$id.$ext") as HttpsURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = TIMEOUT_MS
+            conn.readTimeout = 60_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(data.size)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", AttachmentTypes.mimeOf("file.$ext"))
+            conn.setRequestProperty("X-Content-SHA256", digest)
+            conn.outputStream.use { it.write(data) }
+            check(conn.responseCode == 201)
+            val receipt = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            check(receipt.getString("id") == id && receipt.getString("sha256") == digest &&
+                receipt.getInt("size") == data.size)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun postJson(url: String, token: String, json: String): HttpResult =
         request("POST", url, token, json)
 
     fun get(url: String, token: String): HttpResult = request("GET", url, token, null)
 
     /** 下载到 [dest]：先写临时文件，完整收到才改名，半截文件永远不会被分享出去。 */
-    fun download(url: String, token: String, dest: java.io.File, maxBytes: Long = 20L * 1024 * 1024) {
+    fun download(url: String, token: String, dest: java.io.File, maxBytes: Long = 20L * 1024 * 1024, privateShare: Boolean = false) {
         val conn = open(url)
         val tmp = java.io.File(dest.parentFile, dest.name + ".part")
         try {
+            if (privateShare) {
+                require(conn is HttpsURLConnection)
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("X-Private-Share", PrivateShare.VERSION)
+            }
             conn.connectTimeout = TIMEOUT_MS
             conn.readTimeout = 60_000
             conn.setRequestProperty("Authorization", "Bearer $token")

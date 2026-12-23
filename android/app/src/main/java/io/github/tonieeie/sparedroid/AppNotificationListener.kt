@@ -21,12 +21,14 @@ import org.json.JSONObject
 class AppNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
+        PrivateShare.notices.clear()
         Status.listenerConnected = true
         Uploader.start(this)
         KeepAliveService.ensureRunning(this)
     }
 
     override fun onListenerDisconnected() {
+        PrivateShare.notices.clear()
         Status.listenerConnected = false
         Status.error("通知监听被系统断开")
     }
@@ -60,6 +62,13 @@ class AppNotificationListener : NotificationListenerService() {
         }
 
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
+        if (chat != null && sbn.packageName == PrivateShare.WECHAT) {
+            @Suppress("DEPRECATION")
+            val group = if (android.os.Build.VERSION.SDK_INT >= 28)
+                ex.get(Notification.EXTRA_IS_GROUP_CONVERSATION) as? Boolean else null
+            PrivateShare.notices.record(cfg.mediaOwner, chat, n.contentIntent?.creatorPackage,
+                group, sbn.postTime)
+        }
         if (chat != null && n.contentIntent != null) ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName)
 
         val payload = JSONObject().apply {

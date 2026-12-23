@@ -3,6 +3,7 @@ package io.github.tonieeie.sparedroid
 import android.content.Context
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadLocalRandom
 
 /**
  * 执行服务器下发的指令。单线程串行：同一时刻只有一个指令在操作企业微信界面，
@@ -93,6 +94,9 @@ object CommandRunner {
         val id = cmd.optString("id")
         val type = cmd.optString("type")
         val args = cmd.optJSONObject("args") ?: JSONObject()
+        val privateShare = type == "share_file" &&
+            (args.optString("package") == PrivateShare.WECHAT ||
+             args.optString("path").startsWith("media-files/"))
         val result = JSONObject().put("command_id", id).put("type", type)
         Status.lastCommand = "$type $id"
         busy = true
@@ -164,23 +168,62 @@ object CommandRunner {
                     val chat = args.getString("chat")
                     val path = args.getString("path") // 相对 endpoint，如 "files/ab12cd"
                     val name = safeFileName(args.getString("filename"))
-                    val cfg = Config(ctx)
+                    val pkg = args.optString("package", WEWORK_PACKAGE)
+                    val endpoint = cfg.endpoint
+                    fun checkPrivateRoute() {
+                        if (privateShare) Features.require(cfg, Features.forCommand(type, args))
+                        if (privateShare && (pkg !in cfg.apps || endpoint != cfg.endpoint ||
+                            !PrivateShare.notices.matches(chat, System.currentTimeMillis()) ||
+                            !PrivateShare.authorized(cfg.mediaOwner, chat, pkg, path, id,
+                                args.optString("sha256"), endpoint, expiresAt, System.currentTimeMillis()))) {
+                            throw CmdError("invalid_private_route", "附件私聊未授权或已过期")
+                        }
+                    }
+                    checkPrivateRoute()
+                    if (privateShare && !PrivateShare.reserve(ctx.filesDir, id)) {
+                        throw CmdError("already_reserved", "附件处理结果待核对，禁止重发")
+                    }
                     val dir = FileShareProvider.shareDir(ctx)
                     cleanOldFiles(dir)
-                    val file = java.io.File(dir, name)
-                    Http.download("${cfg.endpoint}/${path.trimStart('/')}", cfg.token, file)
-                    result.put("chat", chat).put("filename", name).put("size", file.length())
+                    // Keep each granted URI stable even if a later send uses the same name.
+                    val localName = if (args.has("sha256") && id.matches(Regex("[0-9a-f]{32}"))) {
+                        val display = if (name.toByteArray().size <= 215) name
+                            else "wechat." + name.substringAfterLast('.')
+                        "${id}_$display"
+                    } else name
+                    val file = java.io.File(dir, localName)
+                    if (privateShare) {
+                        checkPrivateRoute()
+                        Http.download("$endpoint/$path", cfg.token, file,
+                            PrivateShare.MAX_BYTES.toLong(), privateShare = true)
+                    } else {
+                        Http.download("$endpoint/${path.trimStart('/')}", cfg.token, file)
+                    }
+                    if (args.has("sha256")) {
+                        val hash = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+                        if (hash != args.getString("sha256")) {
+                            file.delete()
+                            throw CmdError("hash_mismatch", "附件校验失败，未分享")
+                        }
+                    }
+                    if (privateShare) {
+                        checkPrivateRoute()
+                    } else result.put("chat", chat).put("filename", name).put("size", file.length())
                     touchedUi = true
                     val detail = svc.shareFile(file, chat, args.optString("caption").ifBlank { null },
                                                args.optString("package", WEWORK_PACKAGE),
-                                               args.optString("send_label", "发送"))
-                    result.put("share", detail)
+                                               args.optString("send_label", "发送"), ::checkPrivateRoute)
+                    if (privateShare) {
+                        result.put("delivery_stage", "manual_confirmation_unverified")
+                    } else result.put("share", detail)
                 }
                 "snapshot" -> {
                     val chat = args.getString("chat")
                     touchedUi = true
                     svc.openChat(chat, args.optString("app"))
-                    Thread.sleep(500) // 等消息列表渲染完
+                    // 等消息列表渲染完并自然停留片刻，避免闪进闪退
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)
                     result.put("screen", svc.readScreen())
                 }
@@ -207,15 +250,20 @@ object CommandRunner {
             }
             result.put("ok", true)
         } catch (e: CmdError) {
-            result.put("ok", false).put("error", e.code).put("message", e.message)
+            result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
             // 失败时顺手带上当前界面，服务器那边能看出卡在哪
-            runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
+            if (!privateShare) runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
         } catch (e: Throwable) {
-            result.put("ok", false).put("error", "exception").put("message", e.toString())
+            result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
         } finally {
-            // 操作完回桌面：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
+            // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
+            // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
             if (touchedUi && args.optBoolean("return_home", true)) {
                 runCatching {
+                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "snapshot")) {
+                        svc?.back()
+                        Thread.sleep(ThreadLocalRandom.current().nextLong(1_400, 2_801))
+                    }
                     // 前台待命开着就回自己的页面（防止被系统当成闲置后台杀掉），否则照旧回桌面
                     if (Config(ctx).standby) svc?.backToStandby() else svc?.goHome()
                     Thread.sleep(500)

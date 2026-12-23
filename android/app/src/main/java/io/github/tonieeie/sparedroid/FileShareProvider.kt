@@ -46,7 +46,7 @@ class FileShareProvider : ContentProvider() {
         val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val row = cols.map {
             when (it) {
-                OpenableColumns.DISPLAY_NAME -> f.name
+                OpenableColumns.DISPLAY_NAME -> f.name.replaceFirst(Regex("^[a-f0-9]{32}_"), "")
                 OpenableColumns.SIZE -> f.length()
                 else -> null
             }
@@ -67,11 +67,6 @@ class FileShareProvider : ContentProvider() {
 
         fun uriFor(file: File): Uri = Uri.parse("content://$AUTHORITY/${Uri.encode(file.name)}")
 
-        fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-            "pdf" -> "application/pdf"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            else -> "application/octet-stream"
-        }
+        fun mimeOf(name: String): String = AttachmentTypes.mimeOf(name)
     }
 }

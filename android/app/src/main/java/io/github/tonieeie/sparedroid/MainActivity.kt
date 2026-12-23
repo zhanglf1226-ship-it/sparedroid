@@ -152,6 +152,17 @@ class MainActivity : Activity() {
             }
         }
         boxes.values.forEach { col.addView(it) }
+        col.addView(label("个人微信附件仅允许下列私聊。请在微信内核对收件人并手动发送，留空关闭。"))
+        val mediaOwner = field(cfg.mediaOwner, "唯一的微信私聊备注名")
+        col.addView(mediaOwner)
+        col.addView(button("保存附件私聊设置") {
+            val name = mediaOwner.text.toString().trim()
+            if (name == "*") toast("不支持通配符") else {
+                PrivateShare.notices.clear()
+                cfg.mediaOwner = name
+                toast(if (name.isEmpty()) "附件发送已关闭" else "附件私聊已保存")
+            }
+        })
 
         col.addView(label("—— 第一次使用，依次打开下面三项 ——"))
         col.addView(button("① 打开通知使用权（找到「SpareDroid」并允许）") {

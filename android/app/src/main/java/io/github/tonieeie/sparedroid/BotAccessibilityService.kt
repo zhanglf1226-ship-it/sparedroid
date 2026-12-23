@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
+import java.util.concurrent.ThreadLocalRandom
 
 class CmdError(val code: String, message: String) : Exception(message)
 
@@ -125,16 +126,24 @@ class BotAccessibilityService : AccessibilityService() {
                 ).toBundle()
         } else null
 
-        try {
-            entry.intent.send(this, 0, null, null, null, null, opts)
-        } catch (e: PendingIntent.CanceledException) {
-            throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+        // On Android 14–16 a notification PendingIntent can wake the process before
+        // the target chat Activity finishes attaching; retry the same intent if the
+        // first attempt does not surface a matching chat root.
+        var opened = false
+        repeat(3) { attempt ->
+            if (opened) return@repeat
+            try {
+                entry.intent.send(this, 0, null, null, null, null, opts)
+            } catch (e: PendingIntent.CanceledException) {
+                if (attempt == 0) {
+                    throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
+                }
+            }
+            opened = waitFor(if (attempt == 0) 4_000 else 3_000) {
+                if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
+            } ?: false
         }
-
-        waitFor(8_000) {
-            val root = appRoot() ?: return@waitFor null
-            if (titleMatches(root, chat) && findEditable(root) != null) true else null
-        } ?: throw CmdError(
+        if (!opened) throw CmdError(
             "chat_not_opened",
             "打开后没认出「$chat」的聊天界面（标题不符或没有输入框），已停止，不发送"
         )
@@ -156,12 +165,23 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun humanPause(minMs: Long, maxMs: Long) {
+        val lo = minMs.coerceAtLeast(0L)
+        val hi = maxMs.coerceAtLeast(lo)
+        val delay = if (hi > lo) ThreadLocalRandom.current().nextLong(lo, hi + 1) else lo
+        if (delay > 0L) Thread.sleep(delay)
+    }
+
     fun sendText(text: String, sendLabel: String = "发送") {
+        // 打开聊天页后先自然停留片刻，模拟人眼扫一眼消息再点输入框。
+        humanPause(900, 1_900)
+
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         val input = findEditable(root)
             ?: throw CmdError("no_input", "没找到输入框（可能处于语音输入模式）")
 
         input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        humanPause(350, 750)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -170,6 +190,13 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // 填字后"发送"按钮才会出现（空输入框时那个位置是"+"）。
+        waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
+            ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
+
+        // 按字数增加拟人输入/核对停顿，避免“瞬贴秒发”触发风控；停顿后重新获取按钮节点防止失效。
+        val baseReviewMs = (1_400L + text.length.toLong() * 24L).coerceIn(1_600L, 5_200L)
+        humanPause((baseReviewMs * 0.8).toLong(), (baseReviewMs * 1.25).toLong())
+
         val sendBtn = waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
             ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
         if (!click(sendBtn)) throw CmdError("click_failed", "点「$sendLabel」失败")
@@ -181,6 +208,9 @@ class BotAccessibilityService : AccessibilityService() {
             val now = e.text?.toString().orEmpty()
             if (now != text) true else null
         } ?: throw CmdError("send_unconfirmed", "点了发送但输入框没清空，不确定是否发出 —— 请人工看一眼")
+
+        // 发送完成后在聊天页自然停留几秒，避免发完 50ms 内直接切走。
+        humanPause(2_500, 5_500)
     }
 
     fun goHome() {
@@ -291,7 +321,7 @@ class BotAccessibilityService : AccessibilityService() {
      * [caption] 填进确认弹窗的留言框（有的话），跟文件一起发出。
      */
     fun shareFile(file: java.io.File, chat: String, caption: String?,
-                  pkg: String = WEWORK_PACKAGE, sendLabel: String = "发送"): JSONObject {
+                  pkg: String, sendLabel: String, checkRoute: () -> Unit): JSONObject {
         if (pkg !in cfg.apps) throw CmdError("not_allowed_app", "$pkg 不在受控应用列表里")
         val detail = JSONObject()
         val uri = FileShareProvider.uriFor(file)
@@ -314,11 +344,19 @@ class BotAccessibilityService : AccessibilityService() {
         detail.put("share_targets", org.json.JSONArray(targets.map {
             "${it.loadLabel(packageManager)} | ${it.activityInfo.name}"
         }))
-        val chosen = pickChatShareTarget(targets)
+        // Only use the direct contact share entry. Never fall back to a generic WeChat activity.
+        val chosen = (if (pkg == "com.tencent.mm") {
+            targets.singleOrNull {
+                it.activityInfo.packageName == pkg &&
+                    it.loadLabel(packageManager).toString().trim() in
+                        setOf("发送给朋友", "发送给好友", "Send to Chat", "Send to a friend")
+            }
+        } else pickChatShareTarget(targets))
             ?: throw CmdError("no_share_target", "$pkg 没有可以「发给聊天」的分享入口（朋友圈、收藏等不会选）：${detail.optJSONArray("share_targets")}")
         detail.put("share_target", chosen.activityInfo.name)
         intent.setClassName(chosen.activityInfo.packageName, chosen.activityInfo.name)
 
+        checkRoute()
         try {
             startActivity(intent)
         } catch (e: Exception) {
@@ -337,15 +375,25 @@ class BotAccessibilityService : AccessibilityService() {
         )
 
         // 2. 先在最近聊天里找；没有再搜
+        checkRoute()
         var hits = appRoot()?.let { chatMatches(it, chat) } ?: emptyList()
         detail.put("found_in", "recent")
         if (hits.isEmpty()) {
             detail.put("found_in", "search")
-            hits = searchChat(chat)
+            hits = searchChat(chat, checkRoute)
         }
         if (hits.isEmpty()) throw CmdError("chat_not_found", "「选择聊天」里找不到名为「$chat」的会话，未发送")
         if (hits.size > 1) throw CmdError("chat_ambiguous", "有 ${hits.size} 个会话都叫「$chat」，分不清，未发送")
+        if (pkg == "com.tencent.mm" && (hits[0].packageName?.toString() != pkg ||
+                hits[0].text?.toString() != chat)) {
+            throw CmdError("chat_ambiguous", "无法确认微信私聊目标，未发送")
+        }
         val picked = Rect().also { hits[0].getBoundsInScreen(it) }
+        if (pkg == PrivateShare.WECHAT && (cfg.mediaOwner != chat || pkg !in cfg.apps ||
+                !PrivateShare.notices.matches(chat, System.currentTimeMillis()))) {
+            throw CmdError("invalid_private_route", "附件私聊授权已失效")
+        }
+        checkRoute()
         if (!click(hits[0])) throw CmdError("click_failed", "点选「$chat」失败")
 
         // 3. 确认弹窗：核对群名，填留言，点发送
@@ -355,11 +403,23 @@ class BotAccessibilityService : AccessibilityService() {
         // 万一弹窗跟列表在同一个窗口，就排除掉刚才点的那一条（按屏幕位置）。
         val dialogRoot = sendBtn.window?.root ?: appRoot()
         val dialogShowsChat = dialogRoot != null && chatMatches(dialogRoot, chat).any { n ->
-            Rect().also { n.getBoundsInScreen(it) } != picked
+            (pkg != "com.tencent.mm" || (n.text?.toString() == chat &&
+                sendBtn.packageName?.toString() == pkg && n.packageName?.toString() == pkg)) &&
+                Rect().also { n.getBoundsInScreen(it) } != picked
         }
         if (!dialogShowsChat) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             throw CmdError("confirm_mismatch", "确认弹窗里没看到「$chat」，已取消，未发送")
+        }
+
+        if (pkg == PrivateShare.WECHAT) {
+            // A matching label does not distinguish namesakes. Never click WeChat Send.
+            // Keep the serial worker busy while the operator verifies the destination.
+            waitFor(60_000) {
+                if (findInAllWindows { it.packageName?.toString() == pkg &&
+                        it.text?.toString()?.trim() == sendLabel } == null) true else null
+            } ?: throw CmdError("send_unconfirmed", "未确认附件发送")
+            return detail
         }
 
         if (!caption.isNullOrBlank()) {
@@ -438,15 +498,17 @@ class BotAccessibilityService : AccessibilityService() {
         return hit
     }
 
-    private fun searchChat(chat: String): List<AccessibilityNodeInfo> {
+    private fun searchChat(chat: String, checkRoute: () -> Unit): List<AccessibilityNodeInfo> {
         val root = appRoot() ?: return emptyList()
         val entry = findSearchEntry(root) ?: throw CmdError("no_search", "「选择聊天」里没找到搜索框")
         if (!entry.isEditable) {
+            checkRoute()
             click(entry)
             Thread.sleep(600)
         }
         val box = waitFor(3_000) { appRoot()?.let { findEditable(it) } }
             ?: throw CmdError("no_search", "点了搜索但没出现输入框")
+        checkRoute()
         box.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, chat) }
@@ -506,9 +568,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     /** 长按菜单常是单独的弹出窗口，不在 rootInActiveWindow 里，要遍历所有窗口找。 */
     private fun findInAllWindows(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        val roots = windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(rootInActiveWindow) }
-        for (root in roots) {
-            if (root.packageName?.toString() !in cfg.apps) continue
+        for (root in appRoots()) {
             var hit: AccessibilityNodeInfo? = null
             TreeDumper.walk(root) { n -> if (hit == null && n.isVisibleToUser && pred(n)) hit = n }
             if (hit != null) return hit
@@ -529,7 +589,7 @@ class BotAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             throw CmdError("launch_failed", "打开 $pkg 失败：${e.message}")
         }
-        waitFor(8_000) { if (rootInActiveWindow?.packageName?.toString() == pkg) true else null }
+        waitFor(8_000) { if (appRoots().any { it.packageName?.toString() == pkg }) true else null }
             ?: throw CmdError("launch_timeout", "$pkg 没有到前台。当前屏幕：${describeForeground()}")
     }
 
@@ -627,6 +687,11 @@ class BotAccessibilityService : AccessibilityService() {
     fun screenshot(maxWidth: Int = 1080, quality: Int = 70): JSONObject {
         if (Build.VERSION.SDK_INT < 30) throw CmdError("unsupported", "截图需要 Android 11 及以上")
         appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用，不截图")
+        return captureOnAndroid11(maxWidth, quality)
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    private fun captureOnAndroid11(maxWidth: Int, quality: Int): JSONObject {
         val done = java.util.concurrent.CountDownLatch(1)
         var bitmap: android.graphics.Bitmap? = null
         var failure = 0
@@ -668,9 +733,33 @@ class BotAccessibilityService : AccessibilityService() {
 
     // ---------- 界面识别小工具 ----------
 
-    /** 前台窗口，前提是它属于受控应用；否则 null —— 没列出的应用一律不读不点。 */
+    private fun countNodes(root: AccessibilityNodeInfo): Int {
+        var nodes = 0
+        TreeDumper.walk(root) { nodes++ }
+        return nodes
+    }
+
+    /**
+     * Collect every controlled-app root across interactive windows and the active
+     * window, refresh each root, and keep the most populated tree per windowId.
+     * On Android 14–16 rootInActiveWindow can lag behind or expose a stale shell
+     * while the real chat hierarchy lives in a secondary window root.
+     */
+    private fun appRoots(): List<AccessibilityNodeInfo> {
+        val candidates = buildList {
+            windows.forEach { it.root?.let(::add) }
+            rootInActiveWindow?.let { add(it) }
+        }
+            .filter { it.packageName?.toString() in cfg.apps }
+            .onEach { runCatching { it.refresh() } }
+        return candidates
+            .groupBy { it.windowId }
+            .values
+            .map { sameWindow -> sameWindow.maxBy { countNodes(it) } }
+    }
+
     private fun appRoot(): AccessibilityNodeInfo? =
-        rootInActiveWindow?.takeIf { it.packageName?.toString() in cfg.apps }
+        appRoots().maxByOrNull { countNodes(it) }
 
     private fun screenSize(): String {
         val m = resources.displayMetrics
@@ -680,18 +769,48 @@ class BotAccessibilityService : AccessibilityService() {
     /**
      * 标题栏（屏幕顶部 15% 内）有一行字是会话名，允许带成员数后缀 "群名(8)"，
      * 也允许被企业微信截短的长群名，规则见 [titleNameMatches]。
+     *
+     * 微信 8.0.52+ 在 1:1 单聊页常隐藏顶栏标题 TextView（顶栏只剩「更多信息」按钮），
+     * 此时在确认顶栏无其他冲突标题文字的前提下，用左侧来信头像（"<chat>头像"）兜底核验。
      */
     private fun titleMatches(root: AccessibilityNodeInfo, chat: String): Boolean {
-        val limit = resources.displayMetrics.heightPixels * 0.15
+        val m = resources.displayMetrics
+        val limit = m.heightPixels * 0.15
         var hit = false
+        var headerBottom = (m.heightPixels * 0.11).toInt()
         val r = Rect()
         TreeDumper.walk(root) { n ->
             if (hit) return@walk
-            val t = n.text?.toString()?.trim() ?: return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
             n.getBoundsInScreen(r)
-            if (r.top < limit && titleNameMatches(t, chat)) hit = true
+            if (r.top < limit && titleNameMatches(t, chat)) {
+                hit = true
+                return@walk
+            }
+            val desc = n.contentDescription?.toString()?.trim()
+            if (r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
+                headerBottom = r.bottom
+            }
         }
-        return hit
+        if (hit) return true
+        if (root.packageName?.toString() != "com.tencent.mm") return false
+
+        val halfWidth = m.widthPixels / 2
+        val headerTexts = mutableListOf<String>()
+        val leftAvatarOwners = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return@walk
+            val text = n.text?.toString()?.trim()
+            if (!text.isNullOrEmpty() && r.centerY() < headerBottom) {
+                headerTexts.add(text)
+            }
+            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
+            }
+        }
+        return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
     }
 
     /** 屏幕上恰好一个可见的可编辑框才算数；多于一个说明不在普通聊天界面。 */

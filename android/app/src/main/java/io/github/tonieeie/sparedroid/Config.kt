@@ -62,6 +62,11 @@ class Config(ctx: Context) {
         get() = sp.getBoolean("dump_mode", false)
         set(v) = sp.edit().putBoolean("dump_mode", v).apply()
 
+    // Set locally, never imported from the phone provisioning JSON.
+    var mediaOwner: String
+        get() = sp.getString("media_owner", "")!!.trim()
+        set(value) = sp.edit().putString("media_owner", value.trim()).apply()
+
     val deviceId: String
         get() {
             sp.getString("device_id", null)?.let { return it }

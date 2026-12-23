@@ -13,6 +13,7 @@ object Features {
         Feature("reply", "回复文字", "在会话里发文字消息", true),
         Feature("quote", "引用回复", "长按原消息 → 引用后回复", true),
         Feature("quick_reply", "通知快捷回复", "用通知上的「回复」按钮直接回，不用开屏、不用打开应用", true),
+        Feature("receive_files", "接收手动分享", "确认后将单个图片、PDF 或 Word 文件保存到桥接服务器", false),
         Feature("files", "发文件", "经「分享 → 选会话」发文件", true),
         Feature("images", "发图片", "经「分享 → 选会话」发图片", true),
         Feature("read", "读屏", "读出受控应用屏幕上的文字", true),
