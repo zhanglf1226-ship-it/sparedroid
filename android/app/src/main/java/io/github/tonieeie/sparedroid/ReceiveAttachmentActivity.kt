@@ -11,7 +11,7 @@ import java.util.UUID
 
 /** One user-selected stream. Never grant it sender identity or execute its contents. */
 class ReceiveAttachmentActivity : Activity() {
-    private val limit = 8 * 1024 * 1024
+    private val limit = PrivateShare.MAX_BYTES
     private var uploadId: String? = null
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -36,14 +36,12 @@ class ReceiveAttachmentActivity : Activity() {
         if (server.scheme != "https" || server.host.isNullOrBlank() || server.userInfo != null ||
             server.query != null || server.fragment != null) return done("请配置 HTTPS 服务器")
         val stream = runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
-        val ext = listOf("jpg", "png", "doc", "docx", "pdf").firstOrNull {
-            FileShareProvider.mimeOf(it) == intent.type
-        }
+        val ext = AttachmentTypes.uploadExtension(intent.type)
         if (intent.action != Intent.ACTION_SEND || stream == null || ext == null ||
             stream.scheme != "content" || stream.authority.isNullOrBlank() ||
             stream.authority?.substringAfterLast('@') == FileShareProvider.AUTHORITY ||
             (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0 ||
-            (intent.clipData?.itemCount ?: 0) > 1
+            intent.clipData?.itemCount != 1 || intent.clipData?.getItemAt(0)?.uri != stream
         ) return done("请选择一个 JPEG、PNG、PDF 或 Word 文件并允许读取")
         val id = state?.getString("upload") ?: UUID.randomUUID().toString()
         uploadId = id

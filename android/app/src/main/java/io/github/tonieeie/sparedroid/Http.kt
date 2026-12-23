@@ -64,7 +64,7 @@ object Http {
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(data.size)
             conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Type", FileShareProvider.mimeOf(ext))
+            conn.setRequestProperty("Content-Type", AttachmentTypes.mimeOf("file.$ext"))
             conn.setRequestProperty("X-Content-SHA256", digest)
             conn.outputStream.use { it.write(data) }
             check(conn.responseCode == 201)
@@ -82,10 +82,15 @@ object Http {
     fun get(url: String, token: String): HttpResult = request("GET", url, token, null)
 
     /** 下载到 [dest]：先写临时文件，完整收到才改名，半截文件永远不会被分享出去。 */
-    fun download(url: String, token: String, dest: java.io.File, maxBytes: Long = 20L * 1024 * 1024) {
+    fun download(url: String, token: String, dest: java.io.File, maxBytes: Long = 20L * 1024 * 1024, privateShare: Boolean = false) {
         val conn = open(url)
         val tmp = java.io.File(dest.parentFile, dest.name + ".part")
         try {
+            if (privateShare) {
+                require(conn is HttpsURLConnection)
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("X-Private-Share", PrivateShare.VERSION)
+            }
             conn.connectTimeout = TIMEOUT_MS
             conn.readTimeout = 60_000
             conn.setRequestProperty("Authorization", "Bearer $token")

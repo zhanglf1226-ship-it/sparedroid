@@ -67,13 +67,6 @@ class FileShareProvider : ContentProvider() {
 
         fun uriFor(file: File): Uri = Uri.parse("content://$AUTHORITY/${Uri.encode(file.name)}")
 
-        fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-            "pdf" -> "application/pdf"
-            "doc" -> "application/msword"
-            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            else -> "application/octet-stream"
-        }
+        fun mimeOf(name: String): String = AttachmentTypes.mimeOf(name)
     }
 }

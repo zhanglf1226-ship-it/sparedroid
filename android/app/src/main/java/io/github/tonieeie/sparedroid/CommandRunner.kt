@@ -94,6 +94,9 @@ object CommandRunner {
         val id = cmd.optString("id")
         val type = cmd.optString("type")
         val args = cmd.optJSONObject("args") ?: JSONObject()
+        val privateShare = type == "share_file" &&
+            (args.optString("package") == PrivateShare.WECHAT ||
+             args.optString("path").startsWith("media-files/"))
         val result = JSONObject().put("command_id", id).put("type", type)
         Status.lastCommand = "$type $id"
         busy = true
@@ -165,6 +168,20 @@ object CommandRunner {
                     val chat = args.getString("chat")
                     val path = args.getString("path") // 相对 endpoint，如 "files/ab12cd"
                     val name = safeFileName(args.getString("filename"))
+                    val pkg = args.optString("package", WEWORK_PACKAGE)
+                    val endpoint = cfg.endpoint
+                    fun checkPrivateRoute() {
+                        if (privateShare && (pkg !in cfg.apps || endpoint != cfg.endpoint ||
+                            !PrivateShare.notices.matches(chat, System.currentTimeMillis()) ||
+                            !PrivateShare.authorized(cfg.mediaOwner, chat, pkg, path, id,
+                                args.optString("sha256"), endpoint, expiresAt, System.currentTimeMillis()))) {
+                            throw CmdError("invalid_private_route", "附件私聊未授权或已过期")
+                        }
+                    }
+                    checkPrivateRoute()
+                    if (privateShare && !PrivateShare.reserve(ctx.filesDir, id)) {
+                        throw CmdError("already_reserved", "附件处理结果待核对，禁止重发")
+                    }
                     val dir = FileShareProvider.shareDir(ctx)
                     cleanOldFiles(dir)
                     // Keep each granted URI stable even if a later send uses the same name.
@@ -174,7 +191,12 @@ object CommandRunner {
                         "${id}_$display"
                     } else name
                     val file = java.io.File(dir, localName)
-                    Http.download("${cfg.endpoint}/${path.trimStart('/')}", cfg.token, file)
+                    if (privateShare) {
+                        Http.download("$endpoint/$path", cfg.token, file,
+                            PrivateShare.MAX_BYTES.toLong(), privateShare = true)
+                    } else {
+                        Http.download("$endpoint/${path.trimStart('/')}", cfg.token, file)
+                    }
                     if (args.has("sha256")) {
                         val hash = java.security.MessageDigest.getInstance("SHA-256")
                             .digest(file.readBytes()).joinToString("") { "%02x".format(it) }
@@ -183,12 +205,17 @@ object CommandRunner {
                             throw CmdError("hash_mismatch", "附件校验失败，未分享")
                         }
                     }
-                    result.put("chat", chat).put("filename", name).put("size", file.length())
+                    if (privateShare) {
+                        checkPrivateRoute()
+                        Features.require(cfg, Features.forCommand(type, args))
+                    } else result.put("chat", chat).put("filename", name).put("size", file.length())
                     touchedUi = true
                     val detail = svc.shareFile(file, chat, args.optString("caption").ifBlank { null },
                                                args.optString("package", WEWORK_PACKAGE),
                                                args.optString("send_label", "发送"))
-                    result.put("share", detail)
+                    if (privateShare) {
+                        result.put("delivery_stage", "manual_confirmation_unverified")
+                    } else result.put("share", detail)
                 }
                 "snapshot" -> {
                     val chat = args.getString("chat")
@@ -222,11 +249,11 @@ object CommandRunner {
             }
             result.put("ok", true)
         } catch (e: CmdError) {
-            result.put("ok", false).put("error", e.code).put("message", e.message)
+            result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
             // 失败时顺手带上当前界面，服务器那边能看出卡在哪
-            runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
+            if (!privateShare) runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
         } catch (e: Throwable) {
-            result.put("ok", false).put("error", "exception").put("message", e.toString())
+            result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
         } finally {
             // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。

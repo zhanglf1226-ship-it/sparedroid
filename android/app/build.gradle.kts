@@ -38,3 +38,8 @@ android {
 
 // 刻意零第三方依赖：只用 Android 框架自带的 org.json / HttpURLConnection / SQLite。
 // 依赖越少，这台常年无人值守的手机上出怪问题的面越小。
+
+// Local JVM tests only. The APK retains its zero third-party runtime dependencies.
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}

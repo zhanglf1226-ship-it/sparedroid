@@ -383,10 +383,14 @@ class BotAccessibilityService : AccessibilityService() {
         if (hits.isEmpty()) throw CmdError("chat_not_found", "「选择聊天」里找不到名为「$chat」的会话，未发送")
         if (hits.size > 1) throw CmdError("chat_ambiguous", "有 ${hits.size} 个会话都叫「$chat」，分不清，未发送")
         if (pkg == "com.tencent.mm" && (hits[0].packageName?.toString() != pkg ||
-                hits[0].text?.toString()?.trim() != chat)) {
+                hits[0].text?.toString() != chat)) {
             throw CmdError("chat_ambiguous", "无法确认微信私聊目标，未发送")
         }
         val picked = Rect().also { hits[0].getBoundsInScreen(it) }
+        if (pkg == PrivateShare.WECHAT && (cfg.mediaOwner != chat || pkg !in cfg.apps ||
+                !PrivateShare.notices.matches(chat, System.currentTimeMillis()))) {
+            throw CmdError("invalid_private_route", "附件私聊授权已失效")
+        }
         if (!click(hits[0])) throw CmdError("click_failed", "点选「$chat」失败")
 
         // 3. 确认弹窗：核对群名，填留言，点发送
@@ -396,13 +400,23 @@ class BotAccessibilityService : AccessibilityService() {
         // 万一弹窗跟列表在同一个窗口，就排除掉刚才点的那一条（按屏幕位置）。
         val dialogRoot = sendBtn.window?.root ?: appRoot()
         val dialogShowsChat = dialogRoot != null && chatMatches(dialogRoot, chat).any { n ->
-            (pkg != "com.tencent.mm" || (n.text?.toString()?.trim() == chat &&
+            (pkg != "com.tencent.mm" || (n.text?.toString() == chat &&
                 sendBtn.packageName?.toString() == pkg && n.packageName?.toString() == pkg)) &&
                 Rect().also { n.getBoundsInScreen(it) } != picked
         }
         if (!dialogShowsChat) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             throw CmdError("confirm_mismatch", "确认弹窗里没看到「$chat」，已取消，未发送")
+        }
+
+        if (pkg == PrivateShare.WECHAT) {
+            // A matching label does not distinguish namesakes. Never click WeChat Send.
+            // Keep the serial worker busy while the operator verifies the destination.
+            waitFor(60_000) {
+                if (findInAllWindows { it.packageName?.toString() == pkg &&
+                        it.text?.toString()?.trim() == sendLabel } == null) true else null
+            } ?: throw CmdError("send_unconfirmed", "未确认附件发送")
+            return detail
         }
 
         if (!caption.isNullOrBlank()) {
