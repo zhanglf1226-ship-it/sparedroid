@@ -344,7 +344,14 @@ class BotAccessibilityService : AccessibilityService() {
         detail.put("share_targets", org.json.JSONArray(targets.map {
             "${it.loadLabel(packageManager)} | ${it.activityInfo.name}"
         }))
-        val chosen = pickChatShareTarget(targets)
+        // Only use the direct contact share entry. Never fall back to a generic WeChat activity.
+        val chosen = (if (pkg == "com.tencent.mm") {
+            targets.singleOrNull {
+                it.activityInfo.packageName == pkg &&
+                    it.loadLabel(packageManager).toString().trim() in
+                        setOf("发送给朋友", "发送给好友", "Send to Chat", "Send to a friend")
+            }
+        } else pickChatShareTarget(targets))
             ?: throw CmdError("no_share_target", "$pkg 没有可以「发给聊天」的分享入口（朋友圈、收藏等不会选）：${detail.optJSONArray("share_targets")}")
         detail.put("share_target", chosen.activityInfo.name)
         intent.setClassName(chosen.activityInfo.packageName, chosen.activityInfo.name)
@@ -375,6 +382,10 @@ class BotAccessibilityService : AccessibilityService() {
         }
         if (hits.isEmpty()) throw CmdError("chat_not_found", "「选择聊天」里找不到名为「$chat」的会话，未发送")
         if (hits.size > 1) throw CmdError("chat_ambiguous", "有 ${hits.size} 个会话都叫「$chat」，分不清，未发送")
+        if (pkg == "com.tencent.mm" && (hits[0].packageName?.toString() != pkg ||
+                hits[0].text?.toString()?.trim() != chat)) {
+            throw CmdError("chat_ambiguous", "无法确认微信私聊目标，未发送")
+        }
         val picked = Rect().also { hits[0].getBoundsInScreen(it) }
         if (!click(hits[0])) throw CmdError("click_failed", "点选「$chat」失败")
 
@@ -385,7 +396,9 @@ class BotAccessibilityService : AccessibilityService() {
         // 万一弹窗跟列表在同一个窗口，就排除掉刚才点的那一条（按屏幕位置）。
         val dialogRoot = sendBtn.window?.root ?: appRoot()
         val dialogShowsChat = dialogRoot != null && chatMatches(dialogRoot, chat).any { n ->
-            Rect().also { n.getBoundsInScreen(it) } != picked
+            (pkg != "com.tencent.mm" || (n.text?.toString()?.trim() == chat &&
+                sendBtn.packageName?.toString() == pkg && n.packageName?.toString() == pkg)) &&
+                Rect().also { n.getBoundsInScreen(it) } != picked
         }
         if (!dialogShowsChat) {
             performGlobalAction(GLOBAL_ACTION_BACK)
@@ -655,6 +668,11 @@ class BotAccessibilityService : AccessibilityService() {
     fun screenshot(maxWidth: Int = 1080, quality: Int = 70): JSONObject {
         if (Build.VERSION.SDK_INT < 30) throw CmdError("unsupported", "截图需要 Android 11 及以上")
         appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用，不截图")
+        return captureOnAndroid11(maxWidth, quality)
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    private fun captureOnAndroid11(maxWidth: Int, quality: Int): JSONObject {
         val done = java.util.concurrent.CountDownLatch(1)
         var bitmap: android.graphics.Bitmap? = null
         var failure = 0

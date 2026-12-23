@@ -53,6 +53,29 @@ object Http {
         return conn
     }
 
+    fun uploadAttachment(endpoint: String, token: String, id: String, ext: String, data: ByteArray) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        val conn = open("$endpoint/attachments/$id.$ext") as HttpsURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = TIMEOUT_MS
+            conn.readTimeout = 60_000
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(data.size)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", FileShareProvider.mimeOf(ext))
+            conn.setRequestProperty("X-Content-SHA256", digest)
+            conn.outputStream.use { it.write(data) }
+            check(conn.responseCode == 201)
+            val receipt = org.json.JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            check(receipt.getString("id") == id && receipt.getString("sha256") == digest &&
+                receipt.getInt("size") == data.size)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun postJson(url: String, token: String, json: String): HttpResult =
         request("POST", url, token, json)
 

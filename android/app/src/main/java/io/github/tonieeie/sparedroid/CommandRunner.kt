@@ -165,11 +165,24 @@ object CommandRunner {
                     val chat = args.getString("chat")
                     val path = args.getString("path") // 相对 endpoint，如 "files/ab12cd"
                     val name = safeFileName(args.getString("filename"))
-                    val cfg = Config(ctx)
                     val dir = FileShareProvider.shareDir(ctx)
                     cleanOldFiles(dir)
-                    val file = java.io.File(dir, name)
+                    // Keep each granted URI stable even if a later send uses the same name.
+                    val localName = if (args.has("sha256") && id.matches(Regex("[0-9a-f]{32}"))) {
+                        val display = if (name.toByteArray().size <= 215) name
+                            else "wechat." + name.substringAfterLast('.')
+                        "${id}_$display"
+                    } else name
+                    val file = java.io.File(dir, localName)
                     Http.download("${cfg.endpoint}/${path.trimStart('/')}", cfg.token, file)
+                    if (args.has("sha256")) {
+                        val hash = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+                        if (hash != args.getString("sha256")) {
+                            file.delete()
+                            throw CmdError("hash_mismatch", "附件校验失败，未分享")
+                        }
+                    }
                     result.put("chat", chat).put("filename", name).put("size", file.length())
                     touchedUi = true
                     val detail = svc.shareFile(file, chat, args.optString("caption").ifBlank { null },
