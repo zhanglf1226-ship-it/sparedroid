@@ -22,7 +22,7 @@ internal class Counts {
         add("events")
         val fresh = seen.add(event)
         add(if (fresh) "new_key" else "update")
-        add(when (group) { true -> "group"; false -> "private"; else -> "unknown" })
+        add(when (group) { true -> "group"; false -> "group_flag_false"; else -> "unknown" })
         if (creator) add("creator")
         if (replies==1) add("one_reply") else if (replies>1) add("ambiguous_reply")
         if (images) add("image_input")

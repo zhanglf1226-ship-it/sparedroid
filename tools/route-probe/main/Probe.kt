@@ -16,6 +16,7 @@ import javax.crypto.Mac
 @Suppress("DEPRECATION")
 class Probe: NotificationListenerService() {
     private val stats = Counts()
+    private val audit = RouteAudit(stats)
     private val handler = Handler(Looper.getMainLooper())
     private var deadline = 0L
     private var start = 0L
@@ -31,6 +32,7 @@ class Probe: NotificationListenerService() {
         if (deadline==0L) return
         deadline=0
         handler.removeCallbacksAndMessages(null)
+        audit.clear()
         stats.clear()
         mac=null
         save()
@@ -48,15 +50,26 @@ class Probe: NotificationListenerService() {
     }
     override fun onListenerDisconnected() = end()
     override fun onDestroy() { end(); super.onDestroy() }
+    override fun onNotificationRemoved(s: StatusBarNotification) {
+        if (deadline == 0L || s.packageName != "com.tencent.mm" || s.postTime <= start) return
+        if (SystemClock.elapsedRealtime() >= deadline) { stop(); return }
+        token(s.key)?.let { audit.removed(it) }
+        save()
+    }
     override fun onNotificationPosted(s: StatusBarNotification, ranking: RankingMap) {
         if (deadline==0L) return
         if (SystemClock.elapsedRealtime()>=deadline) { stop(); return }
         if (s.packageName!="com.tencent.mm" || s.postTime<=start) return
+        stats.add("posted")
         val n=s.notification
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY!=0) return
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY!=0) {
+            stats.add("summary_excluded")
+            if (stats.count("posted") >= 100) stop() else save()
+            return
+        }
         try {
             val rank=Ranking().takeIf { ranking.getRanking(s.key,it) }
-            val info=rank?.conversationShortcutInfo?.takeIf { it.`package`==s.packageName }
+            val info=rank?.conversationShortcutInfo?.takeIf { it.`package`==s.packageName && it.userHandle==s.user }
             if (rank?.isConversation==true) stats.add("rank_conversation")
             if (info?.locusId!=null) stats.add("rank_locus")
             val ex=n.extras
@@ -65,6 +78,21 @@ class Probe: NotificationListenerService() {
                 as? Bundle)?.get("sender_person") as? Person
             if (!self?.uri.isNullOrBlank()) stats.add("self_uri")
             if (!sender?.uri.isNullOrBlank()) stats.add("sender_uri")
+            val free = n.actions.orEmpty().filter { action ->
+                action.remoteInputs.orEmpty().any { it.allowFreeFormInput }
+            }
+            val only = free.singleOrNull()
+            val button = only?.actionIntent
+            val verified = button != null && button.creatorPackage == s.packageName &&
+                button.creatorUid == s.uid && button.creatorUserHandle == s.user
+            // Hash buckets only flag possible collisions. No PendingIntent leaves this callback.
+            audit.observe(token(s.key) ?: return, token(s.uid.toString()) ?: return,
+                ex.get(Notification.EXTRA_IS_GROUP_CONVERSATION), token(self?.key),
+                token(sender?.key), token(n.shortcutId), token(info?.id),
+                rank?.isConversation == true, free.size, only?.remoteInputs.orEmpty().size,
+                verified, only?.semanticAction == Notification.Action.SEMANTIC_ACTION_REPLY,
+                button?.isImmutable != false, only?.isAuthenticationRequired != false,
+                button?.let { token(it.hashCode().toString()) })
             var replies=0
             var images=false
             var files=false
@@ -90,6 +118,6 @@ class Probe: NotificationListenerService() {
                 token(n.shortcutId),token(info?.id),token(rank?.channel?.conversationId),
                 token(n.locusId?.id),replies,images,files)
         } catch (_: Exception) { stats.add("errors") }
-        if (stats.count("events")+stats.count("errors")>=100) stop() else save()
+        if (stats.count("posted")>=100) stop() else save()
     }
 }
