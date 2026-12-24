@@ -4,6 +4,17 @@ final class DiagnosticGate {
     return valid == 6 && agreeing == 6 && strong == 6;
   }
 
+  static boolean validId(String value) {
+    return value != null && value.matches("[a-zA-Z][a-zA-Z0-9_-]{5,31}");
+  }
+
+  // English scores the ID; require all six Chinese readings to corroborate it.
+  // Do not fold case, normalize punctuation or repair visually similar characters.
+  static boolean crossCheck(String chinese, int zhAgree, String english, int enAgree, int strong) {
+    return validId(chinese) && chinese.equals(english)
+        && zhAgree == 6 && enAgree == 6 && strong == 6;
+  }
+
   // CTC merges adjacent identical labels. Score each emitted symbol by
   // its strongest frame, then retain the weakest symbol in the string.
   static final class Score {

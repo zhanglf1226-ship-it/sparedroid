@@ -32,7 +32,7 @@ java -ea -cp "$out" DiagnosticGateTest
 
 ## 构建和离线验证
 
-提供绝对路径环境变量 ANDROID_JAR、ORT_JAR、R8_JAR，分别指向 Android API 编译库、ONNX Runtime Android 的 classes.jar 和包含 D8 的 R8 工具。运行 `bash build.sh /tmp/scan.jar` 构建独立工具并执行 27 项断言。测试类不进入手机包。me 模式仅检查微信「我」页的菜单和底栏，不核对账号。
+提供绝对路径环境变量 ANDROID_JAR、ORT_JAR、R8_JAR，分别指向 Android API 编译库、ONNX Runtime Android 的 classes.jar 和包含 D8 的 R8 工具。运行 `bash build.sh /tmp/scan.jar` 构建独立工具并执行 36 项断言。测试类不进入手机包。me 模式仅检查微信「我」页的菜单和底栏，不核对账号。
 
 在独立测试目录运行 fixtures.py 生成三张基础图和两组共 48 张合成图，synthetic.tsv 仅含样本名与预设值。两组中多张图复用同一字符串，样本不能当作 48 个独立用户。离线基准使用桌面 ONNX Runtime 1.21.0 和 BufferedImage 适配层，比对每幅图首个符合格式的读数和预设值，并单独统计六次一致且质量通过的读数。任何读数都不得直接用于身份绑定。
 
@@ -42,3 +42,20 @@ java -ea -cp "$out" DiagnosticGateTest
 | 双线性插值及 CTC 分段计分 | 41 | 26 | 0 |
 
 2026-12-24 真机复核中，本人页两帧分别有六次格式有效、帧内一致的读数，达到 0.95 的次数均为零。未保存原文，不能确认跨帧相等。通讯录顶部、底部各 9 行中各 6 行读数稳定，未确认唯一目标。未进入任何联系人资料或私聊。两次屏幕观察可能重叠，不构成完整名单。临时文件已清理。
+
+## 英文数字模型复核
+
+中文模型继续定位页面和文字。在同目录加一份英文识别模型，命名为 english.onnx。来源为 RapidOCR 3.10.1 清单所列的 RapidAI 模型，执行前核对 SHA-256。
+
+- [PP-OCRv4 英文](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx) `e8770c967605983d1570cdf5352041dfb68fa0c21664f49f47b155abd3e0e318`
+- [PP-OCRv5 英文](https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx) `c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8`
+
+手机端字典分别为 95 和 436 项。桌面运行库读 v5 元数据得到 433 项，工具拒绝此长度。用原模型 UTF-8 字典 436 项另行复测，固定区域裁剪的 48 张图中 v5 首个有效值正确 44 张，质量通过且正确 35 张。相同裁剪下 v4 为 44 和 39，中文为 41 和 26。
+
+全页定位加 v4 的 48 张合成图中 english_pass 通过 38 张。cross_check 另要求中文六次逐字一致且与英文相同，通过 35 张。quality_pass 还要求中文六次同样达到 0.95，通过 26 张，未见错放。以上均为诊断计数。
+
+通讯录中，english_rows 统计有过英文精确命中的行，english_hits 要求三次高分命中。中文与英文必须在同一行全部命中才计 hits。任何单模型命中或部分命中都阻止其他行成为唯一候选。横向裁边触及文字或检测到大间隔时拒绝该裁剪。合成通讯录的单条精确匹配通过，重复行、大小写差异、空隙后缀、连续后缀和形近字符均未通过。英文模型对中文昵称可能失效，拒绝匹配不能证明账户不存在。
+
+2026-12-24 真机双模型复核。英文 v4 在本人资料页六次均未通过 ID 格式检查。英文 v5 与中文各六次格式有效且同帧完全相等，各自达到 0.95 的次数均为零。五组临时缩放或对比度实验中，最多仅 3/12 次与基准读数相同且达到阈值，未纳入工具。没有独立真值。
+
+通讯录顶部和底部使用 v5，各 9 行中 6 行中文主裁剪稳定，无白名单命中。底部改用 v4，english_rows 为 1，english_hits 和 hits 均为 0，uncertain 为 1。停止导航，未用 v4 重扫顶部，未进入联系人或私聊。样本画面可能重叠。无法确认主人账号与会话的对应关系。手机和办公室中转目录均已清理。

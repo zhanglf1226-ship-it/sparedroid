@@ -9,7 +9,8 @@ import java.util.*;
  */
 public class Scan {
   static OrtEnvironment env;
-  static OrtSession model;
+  static OrtSession model, english;
+  static String[] englishChars;
   static String[] chars;
   static Bitmap img;
   static int W, H;
@@ -46,12 +47,21 @@ public class Scan {
   }
 
   static String read(int x1, int x2, int y1, int y2, int pad) throws Exception {
+    return read(x1, x2, y1, y2, pad, model, chars, false);
+  }
+
+  static String read(int x1, int x2, int y1, int y2, int pad,
+                     OrtSession model, String[] chars, boolean wholeRow) throws Exception {
+    confidence = 0;
     int left = x2, right = x1, top = y2, bot = y1;
     for (int x = x1; x < x2; x++) {
       int count = 0;
       for (int y = y1; y < y2; y++) if (c(x, y) > 55) count++;
       if (count < 2) continue;
-      if (x - left > 0 && x - right > Math.max(30, (y2 - y1) * 0.8)) break;
+      if (x - left > 0 && x - right > Math.max(30, (y2 - y1) * 0.8)) {
+        if (wholeRow) return "";
+        break;
+      }
       left = Math.min(x, left);
       right = x;
       for (int y = y1; y < y2; y++)
@@ -60,7 +70,7 @@ public class Scan {
           bot = Math.max(bot, y);
         }
     }
-    confidence = 0;
+    if (wholeRow && (left <= x1 || right >= x2 - 1)) return "";
     if (right - left < 10 || bot - top < 12) return "";
     int h = bot - top + 1 + pad * 2;
     int w = (right - left + 1 + pad * 2) * 48 / h;
@@ -99,7 +109,7 @@ public class Scan {
       }
 
       confidence = score.minimum();
-      return text.toString().trim();
+      return wholeRow ? text.toString() : text.toString().trim();
     }
   }
 
@@ -181,29 +191,41 @@ public class Scan {
     if (!pin.matches("[a-f0-9]{96}") || !word(350, 850, 90, 305, "通讯录")) return;
     out("contacts_title", 1);
     int hits = 0, uncertain = 0, items = 0, complete = 0, footer = 0, top = 0;
+    int englishRows = 0, englishHits = 0;
     int plausible = 0, multiple = 0, single = 0;
     for (int[] r : rows(210, 905, 305, 2390)) {
       if (r[1] - r[0] < 29) continue;
       items++;
-      String a = read(194, 1090, r[0], r[1], 5);
+      String a = read(194, 1090, r[0], r[1], 5, model, chars, true);
       float prev = confidence;
       if (a.equals("新的朋友")) top = 1;
       if (a.matches("[0-9]+个(朋友|联系人|好友|位朋友)")) footer = 1;
       if (a.matches("[0-9]+位(朋友|联系人|好友)")) footer = 1;
-      String b = read(194, 1090, r[0], r[1], 9);
+      String b = read(194, 1090, r[0], r[1], 9, model, chars, true);
       float second = confidence;
       if (!a.isEmpty() && a.equals(b) && prev >= .90 && second >= .90) complete++;
       int votes = 0;
       for (int pad : new int[] {1, 3, 5, 7, 9, 11}) {
-        String t = read(175, 1060, r[0] - 3, r[1] + 3, pad);
+        String t = read(175, 1060, r[0] - 3, r[1] + 3, pad, model, chars, true);
         if (exact(t, pin)) votes++;
         if (t.matches("[a-zA-Z0-9]+") && pad == 5) plausible++;
       }
       if (votes >= 2) multiple++;
       else if (votes == 1) single++;
+      // A single-model match is a veto against declaring a different row unique.
+      int enVotes = 0, enStrong = 0;
+      for (int pad : new int[] {3, 6, 9}) {
+        String name = read(194, 1090, r[0], r[1], pad, english, englishChars, true);
+        if (exact(name, pin)) {
+          enVotes++;
+          if (confidence >= .95) enStrong++;
+        }
+      }
+      if (enVotes > 0) englishRows++;
+      if (enStrong == 3) englishHits++;
       boolean primary = exact(a, pin), secondary = exact(b, pin);
-      if (primary || secondary || votes != 0) {
-        if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second)) hits++;
+      if (primary || secondary || votes != 0 || enVotes != 0) {
+        if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second) && enStrong == 3) hits++;
         else uncertain++;
       }
     }
@@ -212,6 +234,8 @@ public class Scan {
         DiagnosticGate.uniqueCandidate(hits, uncertain, items, complete)
             ? 1
             : 0);
+    out("english_rows", englishRows);
+    out("english_hits", englishHits);
     out("plausible", plausible);
     out("multiple", multiple);
     out("single", single);
@@ -371,7 +395,7 @@ public class Scan {
     for (int pad : new int[] {2, 4, 6, 8, 10, 12}) {
       String v = read(start, end + 1, target[0], target[1], pad);
       if (v.contains(" ")) whitespace++;
-      if (!v.matches("[a-zA-Z][a-zA-Z0-9_-]{5,31}")) continue;
+      if (!DiagnosticGate.validId(v)) continue;
       valid++;
       if (id == null) id = v;
       if (id.equals(v)) agree++;
@@ -382,7 +406,34 @@ public class Scan {
     out("valid", valid);
     out("consistent", agree == 6 ? 1 : 0);
     out("strong", high);
-    out("quality_pass", DiagnosticGate.quality(valid, agree, high) ? 1 : 0);
+    int enValid = 0, enAgree = 0, enStrong = 0;
+    int empty = 0, spaces = 0, other = 0;
+    String enId = null;
+    for (int pad : new int[] {2, 4, 6, 8, 10, 12}) {
+      String value = read(start, end + 1, target[0], target[1], pad, english, englishChars, false);
+      if (!DiagnosticGate.validId(value)) {
+        if (value.isEmpty()) empty++;
+        else if (value.contains(" ")) spaces++;
+        else other++;
+        continue;
+      }
+      if (enId == null) enId = value;
+      enValid++;
+      if (enId.equals(value)) enAgree++;
+      if (confidence >= .95) enStrong++;
+    }
+    out("english_empty", empty);
+    out("english_spaces", spaces);
+    out("english_other", other);
+    out("english_valid", enValid);
+    out("english_agree", enAgree);
+    out("english_strong", enStrong);
+    out("english_pass", DiagnosticGate.quality(enValid, enAgree, enStrong) ? 1 : 0);
+    out("same_value", enId != null && enId.equals(id) ? 1 : 0);
+    boolean cross = DiagnosticGate.crossCheck(id, agree, enId, enAgree, enStrong);
+    out("cross_check", cross ? 1 : 0);
+    out("quality_pass", cross && DiagnosticGate.quality(valid, agree, high) ? 1 : 0);
+    if (test) out("english_exact", "sample_test123".equals(enId) ? 1 : 0);
     if (test) out("exact", "sample_test123".equals(id) ? 1 : 0);
   }
 
@@ -395,9 +446,15 @@ public class Scan {
       op.setInterOpNumThreads(1);
       model = env.createSession(a[0] + "/rec.onnx", op);
       chars = model.getMetadata().getCustomMetadata().get("character").split("\n");
+      english = env.createSession(a[0] + "/english.onnx", op);
+      englishChars = english.getMetadata().getCustomMetadata().get("character").split("\n");
+      if (englishChars.length != 95 && englishChars.length != 436)
+        throw new IllegalArgumentException();
+      out("english_model", englishChars.length == 95 ? 4 : 5);
       out("ready", 1);
       if (test) for (String n : new String[] {"mock", "dark", "negative"}) run(n);
       else run(a[1]);
+      english.close();
       model.close();
       op.close();
       env.close();

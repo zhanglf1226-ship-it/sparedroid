@@ -28,6 +28,16 @@ public class DiagnosticGateTest {
     assert !DiagnosticGate.sameRow(true, true, 5, .98f, .99f);
     assert !DiagnosticGate.sameRow(true, false, 6, .98f, .99f);
     assert !DiagnosticGate.sameRow(true, true, 6, .94f, .99f);
-    System.out.println("27 assertions passed");
+    String id = "Sample_10";
+    assert DiagnosticGate.crossCheck(id, 6, id, 6, 6);
+    assert !DiagnosticGate.crossCheck(id, 6, "sample_10", 6, 6);
+    assert !DiagnosticGate.crossCheck(id, 6, "Sample_1O", 6, 6);
+    assert !DiagnosticGate.crossCheck(id, 6, "Sample-10", 6, 6);
+    assert !DiagnosticGate.crossCheck(id, 5, id, 6, 6);
+    assert !DiagnosticGate.crossCheck(id, 6, id, 5, 6);
+    assert !DiagnosticGate.crossCheck(id, 6, id, 6, 5);
+    assert !DiagnosticGate.crossCheck(null, 6, null, 6, 6);
+    assert !DiagnosticGate.crossCheck("123456", 6, "123456", 6, 6);
+    System.out.println("36 assertions passed");
   }
 }
