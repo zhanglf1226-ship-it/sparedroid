@@ -8,7 +8,7 @@ out=$(realpath -m "${1:?output scan.jar path}")
 cd "$(dirname "$0")"
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-javac -d "$d" --release 8 -cp "$ANDROID_JAR:$ORT_JAR" Scan.java DiagnosticGate.java Glyphs.java PhoneFont.java
+javac -d "$d" --release 8 -cp "$ANDROID_JAR:$ORT_JAR" Scan.java DiagnosticGate.java Glyphs.java PhoneFont.java LineMatch.java ContactLookup.java
 javac -d "$d/tests" --release 8 -cp "$d" DiagnosticGateTest.java GlyphsTest.java
 java -ea -cp "$d:$d/tests" DiagnosticGateTest
 java -ea -Djava.awt.headless=true -cp "$d:$d/tests" GlyphsTest

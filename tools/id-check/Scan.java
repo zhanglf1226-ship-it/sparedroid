@@ -189,6 +189,10 @@ public class Scan {
   }
 
   static Glyphs glyphs;
+  static LineMatch line;
+  static String candidateValue;
+  static boolean lookupRequested;
+  static byte[] contactScreen;
   static boolean framePass, candidate;
   static byte[] frameDigest;
 
@@ -197,6 +201,8 @@ public class Scan {
     out("contacts_title", 1);
     int hits = 0, uncertain = 0, items = 0, complete = 0, footer = 0, top = 0;
     int glyphHits=0, readable=0, combined=0;
+    int lineBest=0, lineRows=0;
+    candidateValue=null;
     int englishRows = 0, englishHits = 0;
     int plausible = 0, multiple = 0, single = 0;
     for (int[] r : rows(210, 905, 305, 2390)) {
@@ -224,9 +230,11 @@ public class Scan {
       else if (votes == 1) single++;
       // A single-model match is a veto against declaring a different row unique.
       int enVotes = 0, enStrong = 0;
+      String match = glyphHit ? glyph : null;
       for (int pad : new int[] {3, 6, 9}) {
         String name = read(194, 1090, r[0], r[1], pad, english, englishChars, true);
         if (exact(name, pin)) {
+          match=name;
           enVotes++;
           if (confidence >= .95) enStrong++;
         }
@@ -234,6 +242,14 @@ public class Scan {
       if (enVotes > 0) englishRows++;
       if (enStrong == 3) englishHits++;
       boolean primary = exact(a, pin), secondary = exact(b, pin);
+      if (primary) match=a;
+      if (secondary) match=b;
+      if (line!=null && match!=null) {
+        candidateValue=match;
+        int similarity=line.similarity(match,px,W,r[0],r[1]);
+        lineBest=Math.max(lineBest,similarity);
+        if (similarity>=95) lineRows++;
+      }
       if (glyphHit || primary || secondary || votes != 0 || enVotes != 0) {
         if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second) && enStrong == 3) {
           hits++;
@@ -243,6 +259,10 @@ public class Scan {
       }
     }
     if (glyphs != null) {
+      if (line!=null) {
+        out("line_similarity",lineBest);
+        out("line_rows",lineRows);
+      }
       out("glyph_rows", readable);
       out("glyph_hits", glyphHits);
       candidate = hits + uncertain == 1;
@@ -271,7 +291,52 @@ public class Scan {
     out("footer", footer);
   }
 
+  // Count magnifiers only in the Contacts toolbar. Never report contact coordinates.
+  static void toolbar() throws Exception {
+    if (!word(350,850,90,305,"通讯录") || !word(356,550,2390,2650,"通讯录")) return;
+    out("contacts_title",1);
+    int count=0;
+    for (int[] row : rows(850,1185,100,290)) {
+      int h=row[1]-row[0];
+      if (h<38 || h>86) continue;
+      int left=-1;
+      for (int x=850;x<=1185;x++) {
+        int ink=0;
+        if (x<1185) for(int y=row[0];y<row[1];y++) if(c(x,y)>80) ink++;
+        if (ink>0 && left<0) left=x;
+        if (ink>0 || left<0) continue;
+        int w=x-left;
+        if (w>25) {
+          out("control_w",w); out("control_h",h);
+        }
+        if (Math.abs(w-h)<=10 && left>850 && x<1185) {
+          int ring=0, center=0, handle=0, other=0;
+          for(int j=0;j<h;j++) for(int i=0;i<w;i++) {
+            if (c(left+i,row[0]+j)<=80) continue;
+            double u=(i+.5)/w, v=(j+.5)/h;
+            double d=Math.hypot(u-.416,v-.416);
+            if (d<.255) center++;
+            else if (u>.71 && v>.71 && Math.abs(u-v)<.14) handle++;
+            else if (d>.29 && d<.46) ring++;
+            else other++;
+          }
+          out("ring",ring*100/(w*h)); out("center",center*100/(w*h));
+          out("handle",handle*100/(w*h)); out("other",other*100/(w*h));
+          if (center==0 && ring>.115*w*h && ring<.34*w*h && handle>.014*w*h
+              && other<.025*w*h) {
+            count++;
+            out("icon_x",left+w/2);
+            out("icon_y",row[0]+h/2);
+          }
+        }
+        left=-1;
+      }
+    }
+    out("magnifiers",count);
+  }
+
   static void inspect(String mode) throws Exception {
+    if (mode.equals("toolbar")) toolbar();
     if (mode.equals("list")) compareList(localToken);
     if (mode.equals("me")) {
       Set<String> menu = new HashSet<>();
@@ -326,6 +391,8 @@ public class Scan {
     byte[] first=null;
     boolean stable=true;
     int candidates=0, passed=0;
+    String lookup=null;
+    boolean sameValue=true;
     for(int i=0; i<3; i++) {
       frameDigest=null;
       candidate=framePass=false;
@@ -334,14 +401,25 @@ public class Scan {
       if (i==0) first=frameDigest;
       else stable &= Arrays.equals(first,frameDigest);
       if (candidate) candidates++;
+      if (i==0) lookup=candidateValue;
+      if (lookup==null || !lookup.equals(candidateValue)) sameValue=false;
       if (framePass) passed++;
     }
     out("stable_screen",stable ? 1 : 0);
     out("candidate_frames",candidates);
     out("burst_pass",stable && passed==3 ? 1 : 0);
+    if (lookupRequested) out("same_value_frames",sameValue ? 1 : 0);
+    if (lookupRequested && stable && sameValue && candidates==3)
+      ContactLookup.run(lookup,localToken);
   }
 
   static void run(String file) throws Exception {
+    lookupRequested=file.equals("lookup");
+    if (file.equals("line") || lookupRequested) {
+      line=new LineMatch(new PhoneFont("atlas.bin"),"metrics.bin");
+      burst();
+      return;
+    }
     if (file.equals("burst")) {
       burst();
       return;
@@ -365,7 +443,9 @@ public class Scan {
     H = img.getHeight();
     out("frame", 1);
     px = new int[W * H];
+    if (lookupRequested) contactScreen=ContactLookup.pixels(img);
     img.getPixels(px, 0, W, 0, 0, W, H);
+    if (file.equals("toolbar")) Arrays.fill(px,W*305,W*2390,0);
     if (!test && file.equals("tabs")) Arrays.fill(px, 0, W * 2390, 0);
 
     for (int y = 0; y < H; y++) {
