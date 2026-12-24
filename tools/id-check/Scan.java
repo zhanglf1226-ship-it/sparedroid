@@ -1,0 +1,390 @@
+import ai.onnxruntime.*;
+import android.graphics.*;
+import java.nio.*;
+import java.util.*;
+
+/**
+ * Phone-only diagnostics. No tapping, sending, networking or account authorization. Input is a
+ * local frame. Never print images, OCR text or identifiers.
+ */
+public class Scan {
+  static OrtEnvironment env;
+  static OrtSession model;
+  static String[] chars;
+  static Bitmap img;
+  static int W, H;
+  static boolean test;
+  static String localToken;
+  static float confidence;
+  static int[] px;
+
+  static void out(String k, int v) {
+    System.out.println(k + "=" + v);
+  }
+
+  static int c(int x, int y) {
+    return px[y * W + x];
+  }
+
+  static List<int[]> rows(int x1, int x2, int y1, int y2) {
+    List<int[]> res = new ArrayList<>();
+    int start = -1, end = -1;
+    for (int y = y1; y < y2; y++) {
+      int n = 0;
+      for (int x = x1; x < x2; x++) if (c(x, y) > 55) n++;
+      if (n >= 3 && n < (x2 - x1) * .78) {
+        if (start < 0) start = y;
+        end = y;
+      }
+      if (start >= 0 && (y - end >= 8 || y == y2 - 1)) {
+        int h = end - start + 1;
+        if (h >= 18 && h < 90) res.add(new int[] {start, end + 1});
+        start = -1;
+      }
+    }
+    return res;
+  }
+
+  static String read(int x1, int x2, int y1, int y2, int pad) throws Exception {
+    int left = x2, right = x1, top = y2, bot = y1;
+    for (int x = x1; x < x2; x++) {
+      int count = 0;
+      for (int y = y1; y < y2; y++) if (c(x, y) > 55) count++;
+      if (count < 2) continue;
+      if (x - left > 0 && x - right > Math.max(30, (y2 - y1) * 0.8)) break;
+      left = Math.min(x, left);
+      right = x;
+      for (int y = y1; y < y2; y++)
+        if (c(x, y) > 55) {
+          top = Math.min(top, y);
+          bot = Math.max(bot, y);
+        }
+    }
+    confidence = 0;
+    if (right - left < 10 || bot - top < 12) return "";
+    int h = bot - top + 1 + pad * 2;
+    int w = (right - left + 1 + pad * 2) * 48 / h;
+    if (w > 1200) return "";
+    int stride = Math.max(320, ((w + 31) / 32) * 32);
+    float[] values = new float[stride * 48 * 3];
+    for (int y = 0; y < 48; y++)
+      for (int x = 0; x < w; x++) {
+        int xx = left - pad + (int) ((x + .5) * h / 48), yy = top - pad + (int) ((y + .5) * h / 48);
+        int val = (xx < left || xx > right || yy < top || yy > bot) ? 0 : c(xx, yy);
+        float p = 1f - Math.min(255, val * 2) / 127.5f;
+        for (int i = 0; i < 3; i++) values[(i * 48 + y) * stride + x] = p;
+      }
+    try (OnnxTensor ten =
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(values), new long[] {1, 3, 48, stride});
+        OrtSession.Result res =
+            model.run(Collections.singletonMap(model.getInputNames().iterator().next(), ten))) {
+      float[][] scores = ((float[][][]) res.get(0).getValue())[0];
+      int prev = -1;
+      StringBuilder text = new StringBuilder();
+      confidence = 1;
+      for (float[] row : scores) {
+        int best = 0;
+        for (int i = 1; i < row.length; i++) if (row[i] > row[best]) best = i;
+        if (best != 0 && best != prev) {
+          text.append(best <= chars.length ? chars[best - 1] : " ");
+          confidence = Math.min(confidence, row[best]);
+        }
+        prev = best;
+      }
+
+      return text.toString().trim();
+    }
+  }
+
+  static List<int[]> detect() throws Exception {
+    // PP-OCR text detection, on the title and left margin only.
+    int w = 608, h = 1024;
+    float[] data = new float[3 * w * h];
+    float[] mean = {.485f, .456f, .406f}, std = {.229f, .224f, .225f};
+    for (int y = 0; y < h; y++)
+      for (int x = 0; x < w; x++) {
+        if (y < 40 || (y > 160 && x > 168)) continue;
+        int col = img.getPixel(x * W / w, y * 2);
+        for (int ch = 0; ch < 3; ch++)
+          data[(ch * h + y) * w + x] = (((col >> (8 * ch)) & 255) / 255f - mean[ch]) / std[ch];
+      }
+    List<int[]> boxes = new ArrayList<>();
+    try (OrtSession detector = env.createSession("det.onnx");
+        OnnxTensor ten =
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), new long[] {1, 3, h, w});
+        OrtSession.Result res =
+            detector.run(
+                Collections.singletonMap(detector.getInputNames().iterator().next(), ten))) {
+      float[][] m = ((float[][][][]) res.get(0).getValue())[0][0];
+      int[] fifo = new int[w * h];
+      for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+          if (m[j][i] < .38) continue;
+          int a = i, b = i, t = j, d = j, k = 0, n = 1;
+          fifo[0] = j * w + i;
+          m[j][i] = 0;
+          while (k < n) {
+            int pt = fifo[k++], x = pt % w, y = pt / w;
+            a = Math.min(a, x);
+            b = Math.max(b, x);
+            t = Math.min(t, y);
+            d = Math.max(d, y);
+            for (int v = Math.max(0, y - 1); v <= Math.min(h - 1, y + 1); v++)
+              for (int u = Math.max(0, x - 1); u <= Math.min(w - 1, x + 1); u++)
+                if (m[v][u] > .38) {
+                  m[v][u] = 0;
+                  fifo[n++] = v * w + u;
+                }
+          }
+          if (b - a < 5 || d - t < 5 || d - t > 54) continue;
+          int p = Math.max(8, (d - t) * 2);
+          boxes.add(
+              new int[] {
+                Math.max(1, a * W / w - p),
+                Math.min(W, b * W / w + p),
+                Math.max(75, t * 2 - p),
+                d * 2 + p
+              });
+        }
+    }
+    return boxes;
+  }
+
+  static boolean word(int x, int right, int y, int bottom, String value) throws Exception {
+    for (int[] row : rows(x, right, y, bottom)) {
+      for (int pad : new int[] {5, 9, 3}) {
+        String v = read(x, right, row[0], row[1], pad);
+        if (value.equals(v) && confidence > .88) return true;
+      }
+    }
+    return false;
+  }
+
+  static boolean exact(String value, String pin) throws Exception {
+    byte[] d =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(
+                (pin.substring(0, 32) + value).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    StringBuilder hex = new StringBuilder();
+    for (byte b : d) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+    return hex.toString().equals(pin.substring(32));
+  }
+
+  static void compareList(String pin) throws Exception {
+    if (!pin.matches("[a-f0-9]{96}") || !word(350, 850, 90, 305, "通讯录")) return;
+    out("contacts_title", 1);
+    int hits = 0, uncertain = 0, items = 0, complete = 0, footer = 0, top = 0;
+    int plausible = 0, multiple = 0, single = 0;
+    for (int[] r : rows(210, 905, 305, 2390)) {
+      if (r[1] - r[0] < 29) continue;
+      items++;
+      String a = read(194, 1090, r[0], r[1], 5);
+      float prev = confidence;
+      if (a.equals("新的朋友")) top = 1;
+      if (a.matches("[0-9]+个(朋友|联系人|好友|位朋友)")) footer = 1;
+      if (a.matches("[0-9]+位(朋友|联系人|好友)")) footer = 1;
+      String b = read(194, 1090, r[0], r[1], 9);
+      float second = confidence;
+      if (!a.isEmpty() && a.equals(b) && prev >= .90 && second >= .90) complete++;
+      int votes = 0;
+      for (int pad : new int[] {1, 3, 5, 7, 9, 11}) {
+        String t = read(175, 1060, r[0] - 3, r[1] + 3, pad);
+        if (exact(t, pin)) votes++;
+        if (t.matches("[a-zA-Z0-9]+") && pad == 5) plausible++;
+      }
+      if (votes >= 2) multiple++;
+      else if (votes == 1) single++;
+      if (exact(a, pin) || exact(b, pin)) {
+        if (a.equals(b) && prev >= .95 && second >= .95) hits++;
+        else uncertain++;
+      }
+    }
+    out(
+        "screen_candidate",
+        DiagnosticGate.uniqueCandidate(hits, uncertain + single, items, complete) && multiple == 1
+            ? 1
+            : 0);
+    out("plausible", plausible);
+    out("multiple", multiple);
+    out("single", single);
+    out("items", items);
+    out("clear", complete);
+    out("hits", hits);
+    out("uncertain", uncertain);
+    out("top", top);
+    out("footer", footer);
+  }
+
+  static void inspect(String mode) throws Exception {
+    if (mode.equals("list")) compareList(localToken);
+    if (mode.equals("tabs")) {
+      boolean contacts = word(356, 550, 2390, 2650, "通讯录");
+      boolean me = word(958, 1140, 2390, 2650, "我");
+      boolean discover = word(676, 844, 2390, 2650, "发现");
+      out("contacts", contacts ? 1 : 0);
+      out("me", me ? 1 : 0);
+      out("discover", discover ? 1 : 0);
+      out("tab_ok", contacts && me && discover ? 1 : 0);
+    }
+  }
+
+  static void run(String file) throws Exception {
+    if (file.equals("list")) {
+      // Read 96 ASCII bytes before the PNG, never put the comparison token in argv.
+      byte[] token = new byte[96];
+      new java.io.DataInputStream(System.in).readFully(token);
+      localToken = new String(token, java.nio.charset.StandardCharsets.US_ASCII);
+    }
+    img = test ? BitmapFactory.decodeFile(file + ".png") : BitmapFactory.decodeStream(System.in);
+    if (img == null || img.getWidth() != 1200 || img.getHeight() != 2670) {
+      out("frame", 0);
+      return;
+    }
+    W = img.getWidth();
+    H = img.getHeight();
+    out("frame", 1);
+    px = new int[W * H];
+    img.getPixels(px, 0, W, 0, 0, W, H);
+    if (!test && file.equals("tabs")) Arrays.fill(px, 0, W * 2390, 0);
+
+    for (int y = 0; y < H; y++) {
+      int[] hist = new int[256];
+      int bg = 0;
+      for (int x = 0; x < W; x++) {
+        int g = Color.green(c(x, y));
+        if (++hist[g] > hist[bg]) bg = g;
+      }
+      for (int x = 0; x < W; x++) px[y * W + x] = Math.abs(Color.green(c(x, y)) - bg);
+    }
+    if (!test && !file.equals("local")) {
+      inspect(file);
+      img.recycle();
+      return;
+    }
+    List<int[]> boxes = detect();
+    img.recycle();
+    int titles = 0, labels = 0, menus = 0, header = 0;
+    int[] target = null;
+    for (int[] r : boxes) {
+      int cy = (r[2] + r[3]) / 2, cx = (r[0] + r[1]) / 2;
+      if (cy < 320 && cx >= 150 && cx < 950) {
+        header++;
+        for (int pad : new int[] {4, 8, 12}) {
+          String v = read(r[0], r[1], r[2], r[3], pad).replace(" ", "");
+          if (confidence > .85
+              && Arrays.asList("个人信息", "个人资料", "個人資訊", "個人資料", "PersonalInfo", "MyProfile")
+                  .contains(v)) {
+            titles++;
+            break;
+          }
+        }
+      }
+    }
+    out("title_boxes", header);
+    out("profile", titles);
+    for (int[] r : boxes) {
+      if (r[0] > 170 || r[1] > 365 || r[2] < 280) continue;
+      for (int pad : new int[] {5, 9}) {
+        String v = read(r[0], r[1], r[2], r[3], pad);
+        if (confidence > .85 && Arrays.asList("ID", "微信号", "微信號", "WeChat ID").contains(v)) {
+          labels++;
+          target = new int[] {r[2], r[3]};
+          break;
+        }
+        if (confidence > .85
+            && Arrays.asList("头像", "名字", "昵称", "更多信息", "拍一拍", "我的二维码", "个性签名").contains(v)) {
+          menus++;
+          break;
+        }
+      }
+    }
+    out("layout_matches", menus);
+    out("has_label", labels);
+    if (titles != 1 || menus < 2) return;
+    int names = 0, ids = 0;
+    for (int[] r : rows(22, 290, 305, 2240)) {
+      int votes = 0;
+      boolean name = false;
+      for (int pad : new int[] {3, 6, 10}) {
+        String tag = read(22, 290, r[0], r[1], pad);
+        if (tag.equals("名字") && confidence > .85) name = true;
+        if (tag.equals("ID") && confidence > .85) votes++;
+      }
+      if (name) names++;
+      if (votes >= 2) {
+        ids++;
+        if (target == null || Math.abs((target[0] + target[1] - r[0] - r[1]) / 2) > 30) labels++;
+        target = new int[] {r[0] - 9, r[1] + 9};
+      }
+    }
+    out("name_label", names);
+    out("id_label", ids);
+    out("labels", labels);
+    if (labels != 1 || ids != 1 || names != 1) return;
+    String id = null;
+    int valid = 0, agree = 0, high = 0;
+    int start = 0, end = 0, parts = 0, first = 0, last = 0;
+    for (int x = 310; x < 1160; x++) {
+      int ink = 0;
+      for (int y = target[0]; y < target[1]; y++) if (c(x, y) > 50) ink++;
+      if (ink < 2) continue;
+      if (x - last > 26) {
+        if (last - first > 88) {
+          parts++;
+          start = first;
+          end = last;
+        }
+        first = x;
+      }
+      last = x;
+    }
+    if (last - first > 88) {
+      parts++;
+      start = first;
+      end = last;
+    }
+    out("parts", parts);
+    if (parts != 1 || end > 1145) return;
+    int whitespace = 0;
+    for (int pad : new int[] {2, 4, 6, 8, 10, 12}) {
+      String v = read(start, end + 1, target[0], target[1], pad);
+      if (v.contains(" ")) whitespace++;
+      if (!v.matches("[a-zA-Z][a-zA-Z0-9_-]{5,31}")) continue;
+      valid++;
+      if (id == null) id = v;
+      if (id.equals(v)) agree++;
+      if (confidence >= .95) high++;
+    }
+    out("spaces", whitespace);
+    out("agree", agree);
+    out("valid", valid);
+    out("consistent", agree == 6 ? 1 : 0);
+    out("strong", high);
+    out("quality_pass", DiagnosticGate.quality(valid, agree, high) ? 1 : 0);
+    if (test) out("exact", "sample_test123".equals(id) ? 1 : 0);
+  }
+
+  public static void main(String[] a) {
+    test = a[1].equals("mock");
+    try {
+      env = OrtEnvironment.getEnvironment();
+      OrtSession.SessionOptions op = new OrtSession.SessionOptions();
+      op.setIntraOpNumThreads(2);
+      op.setInterOpNumThreads(1);
+      model = env.createSession(a[0] + "/rec.onnx", op);
+      chars = model.getMetadata().getCustomMetadata().get("character").split("\n");
+      out("ready", 1);
+      if (test) for (String n : new String[] {"mock", "dark", "negative"}) run(n);
+      else run(a[1]);
+      model.close();
+      op.close();
+      env.close();
+      // This utility runs in a dedicated app_process. Avoid native teardown after ART shutdown.
+      System.out.flush();
+      android.os.Process.killProcess(android.os.Process.myPid());
+    } catch (Throwable ex) {
+      if (test) ex.printStackTrace();
+      out("failed", 1);
+    }
+  }
+}
