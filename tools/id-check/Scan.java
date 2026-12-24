@@ -1,6 +1,7 @@
 import ai.onnxruntime.*;
 import android.graphics.*;
 import java.nio.*;
+import java.io.*;
 import java.util.*;
 
 /**
@@ -187,15 +188,24 @@ public class Scan {
     return hex.toString().equals(pin.substring(32));
   }
 
+  static Glyphs glyphs;
+  static boolean framePass, candidate;
+  static byte[] frameDigest;
+
   static void compareList(String pin) throws Exception {
     if (!pin.matches("[a-f0-9]{96}") || !word(350, 850, 90, 305, "通讯录")) return;
     out("contacts_title", 1);
     int hits = 0, uncertain = 0, items = 0, complete = 0, footer = 0, top = 0;
+    int glyphHits=0, readable=0, combined=0;
     int englishRows = 0, englishHits = 0;
     int plausible = 0, multiple = 0, single = 0;
     for (int[] r : rows(210, 905, 305, 2390)) {
       if (r[1] - r[0] < 29) continue;
       items++;
+      String glyph = glyphs == null ? "" : glyphs.recognize(px,W,194,1090,r[0],r[1]);
+      boolean glyphHit = !glyph.isEmpty() && exact(glyph,pin);
+      if (!glyph.isEmpty()) readable++;
+      if (glyphHit) glyphHits++;
       String a = read(194, 1090, r[0], r[1], 5, model, chars, true);
       float prev = confidence;
       if (a.equals("新的朋友")) top = 1;
@@ -224,10 +234,24 @@ public class Scan {
       if (enVotes > 0) englishRows++;
       if (enStrong == 3) englishHits++;
       boolean primary = exact(a, pin), secondary = exact(b, pin);
-      if (primary || secondary || votes != 0 || enVotes != 0) {
-        if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second) && enStrong == 3) hits++;
+      if (glyphHit || primary || secondary || votes != 0 || enVotes != 0) {
+        if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second) && enStrong == 3) {
+          hits++;
+          if (glyphHit) combined++;
+        }
         else uncertain++;
       }
+    }
+    if (glyphs != null) {
+      out("glyph_rows", readable);
+      out("glyph_hits", glyphHits);
+      candidate = hits + uncertain == 1;
+      framePass = combined == 1 && DiagnosticGate.uniqueCandidate(hits, uncertain, items, complete);
+      out("combined_pass", framePass ? 1 : 0);
+      java.security.MessageDigest d=java.security.MessageDigest.getInstance("SHA-256");
+      for (int y=305; y<2390; y++)
+        for (int x=194; x<1090; x++) d.update((byte)c(x,y));
+      frameDigest=d.digest();
     }
     out(
         "screen_candidate",
@@ -274,14 +298,65 @@ public class Scan {
     }
   }
 
+  // Concatenated phone-local screencap PNGs. No screenshot or digest is written out.
+  static byte[] png(DataInputStream in) throws IOException {
+    long magic = in.readLong();
+    if (magic != 0x89504e470d0a1a0aL) throw new IOException();
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    DataOutputStream out = new DataOutputStream(buf);
+    out.writeLong(magic);
+    while (true) {
+      int n=in.readInt(), tag=in.readInt();
+      if (n<0 || n>16000000-buf.size()) throw new IOException();
+      out.writeInt(n);
+      out.writeInt(tag);
+      byte[] bytes=new byte[n+4];
+      in.readFully(bytes);
+      out.write(bytes);
+      if (tag==0x49454e44) return buf.toByteArray();
+    }
+  }
+
+  static void burst() throws Exception {
+    DataInputStream in = new DataInputStream(System.in);
+    byte[] token=new byte[96];
+    in.readFully(token);
+    localToken=new String(token,java.nio.charset.StandardCharsets.US_ASCII);
+    if (glyphs==null) glyphs=new Glyphs(new PhoneFont("atlas.bin"));
+    byte[] first=null;
+    boolean stable=true;
+    int candidates=0, passed=0;
+    for(int i=0; i<3; i++) {
+      frameDigest=null;
+      candidate=framePass=false;
+      scan("list",new ByteArrayInputStream(png(in)));
+      if (frameDigest==null) throw new IOException();
+      if (i==0) first=frameDigest;
+      else stable &= Arrays.equals(first,frameDigest);
+      if (candidate) candidates++;
+      if (framePass) passed++;
+    }
+    out("stable_screen",stable ? 1 : 0);
+    out("candidate_frames",candidates);
+    out("burst_pass",stable && passed==3 ? 1 : 0);
+  }
+
   static void run(String file) throws Exception {
+    if (file.equals("burst")) {
+      burst();
+      return;
+    }
     if (file.equals("list")) {
       // Read 96 ASCII bytes before the PNG, never put the comparison token in argv.
       byte[] token = new byte[96];
       new java.io.DataInputStream(System.in).readFully(token);
       localToken = new String(token, java.nio.charset.StandardCharsets.US_ASCII);
     }
-    img = test ? BitmapFactory.decodeFile(file + ".png") : BitmapFactory.decodeStream(System.in);
+    scan(file,System.in);
+  }
+
+  static void scan(String file,InputStream input) throws Exception {
+    img = test ? BitmapFactory.decodeFile(file + ".png") : BitmapFactory.decodeStream(input);
     if (img == null || img.getWidth() != 1200 || img.getHeight() != 2670) {
       out("frame", 0);
       return;
@@ -464,6 +539,8 @@ public class Scan {
     } catch (Throwable ex) {
       if (test) ex.printStackTrace();
       out("failed", 1);
+      System.out.flush();
+      android.os.Process.killProcess(android.os.Process.myPid());
     }
   }
 }
