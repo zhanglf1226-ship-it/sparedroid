@@ -69,9 +69,18 @@ public class Scan {
     float[] values = new float[stride * 48 * 3];
     for (int y = 0; y < 48; y++)
       for (int x = 0; x < w; x++) {
-        int xx = left - pad + (int) ((x + .5) * h / 48), yy = top - pad + (int) ((y + .5) * h / 48);
-        int val = (xx < left || xx > right || yy < top || yy > bot) ? 0 : c(xx, yy);
-        float p = 1f - Math.min(255, val * 2) / 127.5f;
+        // Sample pixel centres. Preserve thin strokes instead of rounding to one pixel.
+        double sx = left - pad + (x + .5) * h / 48 - .5;
+        double sy = top - pad + (y + .5) * h / 48 - .5;
+        int ix = (int) Math.floor(sx), iy = (int) Math.floor(sy);
+        double value = 0;
+        for (int yy = iy; yy <= iy + 1; yy++)
+          for (int xx = ix; xx <= ix + 1; xx++) {
+            if (xx < left || xx > right || yy < top || yy > bot) continue;
+            value += Math.min(255, 2 * c(xx, yy))
+                * (1 - Math.abs(xx - sx)) * (1 - Math.abs(yy - sy));
+          }
+        float p = 1f - (float) value / 127.5f;
         for (int i = 0; i < 3; i++) values[(i * 48 + y) * stride + x] = p;
       }
     try (OnnxTensor ten =
@@ -79,19 +88,17 @@ public class Scan {
         OrtSession.Result res =
             model.run(Collections.singletonMap(model.getInputNames().iterator().next(), ten))) {
       float[][] scores = ((float[][][]) res.get(0).getValue())[0];
-      int prev = -1;
+      DiagnosticGate.Score score = new DiagnosticGate.Score();
       StringBuilder text = new StringBuilder();
-      confidence = 1;
       for (float[] row : scores) {
         int best = 0;
         for (int i = 1; i < row.length; i++) if (row[i] > row[best]) best = i;
-        if (best != 0 && best != prev) {
+        if (score.step(best, row[best])) {
           text.append(best <= chars.length ? chars[best - 1] : " ");
-          confidence = Math.min(confidence, row[best]);
         }
-        prev = best;
       }
 
+      confidence = score.minimum();
       return text.toString().trim();
     }
   }
@@ -103,7 +110,7 @@ public class Scan {
     float[] mean = {.485f, .456f, .406f}, std = {.229f, .224f, .225f};
     for (int y = 0; y < h; y++)
       for (int x = 0; x < w; x++) {
-        if (y < 40 || (y > 160 && x > 168)) continue;
+        if (y < 40 || (y > 160 && x > 230)) continue;
         int col = img.getPixel(x * W / w, y * 2);
         for (int ch = 0; ch < 3; ch++)
           data[(ch * h + y) * w + x] = (((col >> (8 * ch)) & 255) / 255f - mean[ch]) / std[ch];
@@ -194,14 +201,15 @@ public class Scan {
       }
       if (votes >= 2) multiple++;
       else if (votes == 1) single++;
-      if (exact(a, pin) || exact(b, pin)) {
-        if (a.equals(b) && prev >= .95 && second >= .95) hits++;
+      boolean primary = exact(a, pin), secondary = exact(b, pin);
+      if (primary || secondary || votes != 0) {
+        if (DiagnosticGate.sameRow(primary, secondary, votes, prev, second)) hits++;
         else uncertain++;
       }
     }
     out(
         "screen_candidate",
-        DiagnosticGate.uniqueCandidate(hits, uncertain + single, items, complete) && multiple == 1
+        DiagnosticGate.uniqueCandidate(hits, uncertain, items, complete)
             ? 1
             : 0);
     out("plausible", plausible);
@@ -217,6 +225,20 @@ public class Scan {
 
   static void inspect(String mode) throws Exception {
     if (mode.equals("list")) compareList(localToken);
+    if (mode.equals("me")) {
+      Set<String> menu = new HashSet<>();
+      for (int[] r : detect()) {
+        if (r[2] < 580 || r[0] < 100 || r[1] > 475) continue;
+        for (int pad : new int[] {4, 9}) {
+          String value = read(r[0], r[1], r[2], r[3], pad);
+          if (confidence > .85 && Arrays.asList(
+                  "收藏", "服务", "设置", "表情", "卡包", "视频号", "朋友圈", "支付", "我的服务")
+              .contains(value)) menu.add(value);
+        }
+      }
+      out("menu_count", menu.size());
+      out("me_page", menu.size() >= 4 && word(958, 1140, 2390, 2650, "我") ? 1 : 0);
+    }
     if (mode.equals("tabs")) {
       boolean contacts = word(356, 550, 2390, 2650, "通讯录");
       boolean me = word(958, 1140, 2390, 2650, "我");
