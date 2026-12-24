@@ -12,6 +12,17 @@ class PrivateShareTest {
                         endpoint: String = "https://example.invalid", expires: Long = 2000) =
         PrivateShare.authorized(owner, "owner", pkg, path, id, digest, endpoint, expires, 1000)
 
+    @Test fun preserveUnknownConversationType() {
+        val wx = PrivateShare.WECHAT
+        for (bad in listOf(null, 0, 1, "false", "true")) {
+            assertNull(PrivateShare.groupEvidence(bad, wx, wx))
+        }
+        assertNull(PrivateShare.groupEvidence(false, wx, null))
+        assertNull(PrivateShare.groupEvidence(false, wx, "other"))
+        assertEquals(true, PrivateShare.groupEvidence(true, wx, null))
+        assertEquals(false, PrivateShare.groupEvidence(false, wx, wx))
+    }
+
     @Test fun attachmentMimeRoundTrip() {
         val expected = mapOf(
             "jpg" to "image/jpeg", "png" to "image/png", "pdf" to "application/pdf",

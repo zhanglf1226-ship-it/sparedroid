@@ -62,10 +62,13 @@ class AppNotificationListener : NotificationListenerService() {
         }
 
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
+        @Suppress("DEPRECATION")
+        val group = PrivateShare.groupEvidence(
+            if (android.os.Build.VERSION.SDK_INT >= 28)
+                ex.get(Notification.EXTRA_IS_GROUP_CONVERSATION) else null,
+            sbn.packageName, n.contentIntent?.creatorPackage
+        )
         if (chat != null && sbn.packageName == PrivateShare.WECHAT) {
-            @Suppress("DEPRECATION")
-            val group = if (android.os.Build.VERSION.SDK_INT >= 28)
-                ex.get(Notification.EXTRA_IS_GROUP_CONVERSATION) as? Boolean else null
             PrivateShare.notices.record(cfg.mediaOwner, chat, n.contentIntent?.creatorPackage,
                 group, sbn.postTime)
         }
@@ -81,7 +84,7 @@ class AppNotificationListener : NotificationListenerService() {
             put("big_text", bigText)
             put("sub_text", ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
             put("ticker", ticker)
-            put("is_group", ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false))
+            group?.let { put("is_group", it) }
             put("mentioned", mentioned)
             put("can_reply", n.contentIntent != null)
             put("can_quick_reply", n.actions?.any { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true } == true)
