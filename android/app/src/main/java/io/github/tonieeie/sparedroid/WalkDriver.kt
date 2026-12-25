@@ -15,6 +15,7 @@ import io.github.tonieeie.sparedroid.OwnerWalk.Page
 internal class WalkDriver(private val svc: BotAccessibilityService, private val owner: OwnerFlow) {
     private var run: OwnerReplay? = null
     private var waitingReply = false
+    private val external get() = svc.application as? TrialReceipt
     private val handler = Handler(Looper.getMainLooper())
     private var walk: OwnerWalk? = null
     private var collectName = false
@@ -114,6 +115,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
             result += "\n" + it.reason
         }
         result += "\n" + frames.summary() + "\n" + schedule.timing() + "\n" + frames.transitions()
+        runCatching { external?.clearCheck() }
         owner.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
@@ -284,9 +286,19 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                     val replay = checkNotNull(run)
                     val ticket = checkNotNull(replay.issue(elapsedRealtime()))
                     waitingReply = true
-                    handler.postDelayed({
-                        if (walk === flow) runCatching {
-                            check(owner.permitted() && replay.returned(ticket, elapsedRealtime()))
+                    val transport = external
+                    val started = elapsedRealtime()
+                    code = "回执通道不可用"
+                    transport?.beginCheck()
+                    fun pollReceipt() {
+                        if (walk === flow) runCatching receipt@{
+                            check(owner.permitted() && replay.valid(elapsedRealtime()))
+                            if (transport != null && !transport.readCheck()) {
+                                check(elapsedRealtime() - started < 12000L)
+                                handler.postDelayed({ pollReceipt() }, 150)
+                                return@receipt
+                            }
+                            check(replay.returned(ticket, elapsedRealtime(), transport != null))
                             check(locate(root(), Page.CHAT) == target && shape == expectedShape)
                             check(elapsedRealtime() < deadline && replay.valid(elapsedRealtime()))
                             root()
@@ -296,8 +308,9 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                             check(target.performAction(Node.ACTION_CLICK))
                             waitingReply = false
                             pending = false
-                        }.onFailure { end("模拟返回时目标或回执变化") }
-                    }, 2000)
+                        }.onFailure { end("回执超时、错配或目标变化") }
+                    }
+                    handler.postDelayed({ pollReceipt() }, if (transport == null) 2000 else 250)
                     return@runCatching
                 }
                 when (next) {

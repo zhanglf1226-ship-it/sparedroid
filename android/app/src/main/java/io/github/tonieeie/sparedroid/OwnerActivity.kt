@@ -43,7 +43,7 @@ class OwnerActivity : Activity() {
     private fun startButton() {
         if (runCatching { !record.empty() }.getOrDefault(false)) {
             column.addView(TextView(this).apply {
-                text = "本机模拟最多 4 分钟。期间微信新通知不转发，远端指令会被拒绝。完成后请点结束监听。"
+                text = "本轮核对最多 4 分钟。期间微信新通知不转发，远端指令会被拒绝。完成后请点结束监听。"
             })
             button("等待新通知并自动核对（不发送）") {
                 val live = BotAccessibilityService.instance?.ownerFlow

@@ -10,6 +10,7 @@ internal class OwnerReplay(private val start: Long) {
     private var phase = 0
     private var ticket: Any? = null
     private var issued = -1L
+    private var external = false
     private var closed = false
     var reason = "等待一条微信新通知"
         private set
@@ -59,19 +60,22 @@ internal class OwnerReplay(private val start: Long) {
         return Any().also { ticket = it }
     }
 
-    fun returned(id: Any, now: Long): Boolean {
-        if (!valid(now) || phase != 2 || ticket !== id || now - issued !in 1000L..5000L) {
-            stop("模拟回执过期、重复或错配")
+    fun returned(id: Any, now: Long, real: Boolean = false): Boolean {
+        val window = if (real) 0L..12000L else 1000L..5000L
+        if (!valid(now) || phase != 2 || ticket !== id || now - issued !in window) {
+            stop("回执过期、重复或错配")
             return false
         }
         ticket = null
+        external = real
         phase = 3
         return true
     }
 
     fun complete(now: Long): Boolean {
         val ok = valid(now) && phase == 3
-        stop(if (ok) "模拟回执一次 · $provenance · 禁止发送" else "无有效模拟回执")
+        val source = if (external) "Orca 验收任务" else "模拟"
+        stop(if (ok) "${source}回执一次 · $provenance · 禁止发送" else "无有效回执")
         return ok
     }
 }
