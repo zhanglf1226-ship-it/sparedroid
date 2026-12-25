@@ -19,6 +19,8 @@ internal class OwnerLaunch {
 
     // One monotonic budget starting before the PendingIntent call. A changed
     // destination must remain distinguishable even when a scan also ran late.
+    fun elapsed(now: Long) = if (start >= 0 && now >= start) now - start else -1L
+
     fun failure(now: Long, window: Int? = null): String? {
         if (start < 0 || now < start) return "L1 入口计时无效"
         if (window != null && window < 0) return "L2 缺少窗口编号"
@@ -58,4 +60,43 @@ internal class LaunchFrames {
     fun focused() { focused++ }
     fun chat() { chat++ }
     fun summary() = "采样$samples 空根$missing 非微信$other 备用$fallback 聚焦$focused 聊天结构$chat"
+}
+
+/** Coalesce event and timer wakeups. No page or identity decisions here. */
+internal class LaunchSchedule {
+    private var due = Long.MAX_VALUE
+    private var last = -1L
+    private var boostedUntil = -1L
+    private var firstFocus = -1L
+    private var firstChat = -1L
+
+    fun schedule(now: Long, event: Boolean): Long? {
+        if (event) boostedUntil = now + 900
+        val earliest = if (last < 0) now else last + 100
+        val delay = when {
+            event -> 0L
+            now <= boostedUntil -> 100L
+            else -> 200L
+        }
+        val next = maxOf(earliest, now + delay)
+        if (next >= due) return null
+        due = next
+        return next - now
+    }
+
+    fun started(now: Long) {
+        due = Long.MAX_VALUE
+        last = now
+    }
+
+    fun focused(now: Long, elapsed: Long) {
+        if (firstFocus < 0) firstFocus = elapsed
+        boostedUntil = now + 900
+    }
+
+    fun chat(now: Long) {
+        if (firstChat < 0) firstChat = now
+    }
+
+    fun timing(): String = "首次聚焦${firstFocus.takeIf { it >= 0 } ?: "-"} 首次结构${firstChat.takeIf { it >= 0 } ?: "-"} 毫秒"
 }

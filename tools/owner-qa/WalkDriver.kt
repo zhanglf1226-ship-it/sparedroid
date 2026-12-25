@@ -50,6 +50,19 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var deadline = 0L
     private var diagnostic = ""
     private var shape = ""
+    private var schedule = LaunchSchedule()
+    private val launchTick = Runnable {
+        val flow = walk ?: return@Runnable
+        if (flow.stage == 1) {
+            schedule.started(elapsedRealtime())
+            poll(flow)
+        }
+    }
+    private fun wake(event: Boolean) {
+        val delay = schedule.schedule(elapsedRealtime(), event) ?: return
+        handler.removeCallbacks(launchTick)
+        handler.postDelayed(launchTick, delay)
+    }
     private var frames = LaunchFrames()
     private var sawWechat = false
     val running get() = walk != null
@@ -72,7 +85,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         hint = null
         surface.reset()
         diagnostic = "未发现活动微信窗口"
-        handler.postDelayed({ poll(flow) }, 400)
+        schedule = LaunchSchedule()
+        wake(false)
         pending = false
         window = -1
         activity = ""
@@ -100,7 +114,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             result += "\n" + it.reason
             if (NoticeProbe.replay === it) NoticeProbe.replay = null
         }
-        result += "\n" + frames.summary()
+        result += "\n" + frames.summary() + "\n" + schedule.timing()
         svc.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
@@ -116,6 +130,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         val name = e.className?.toString().orEmpty()
         if (e.packageName?.toString() != PrivateShare.WECHAT) return end("应用改变")
         sawWechat = true
+        if (flow.stage == 1) wake(true)
         if (OwnerIdentity.sameSurface(window, activity, e.windowId, name, true)) return
         val page = if (!name.startsWith("com.tencent.mm.")) null else when (name.substringAfterLast('.')) {
             "ChattingUI", "ChattingUIFragment", "ChattingUI\$a" -> Page.CHAT
@@ -182,10 +197,16 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 val id = active.windowId
                 check(id >= 0 && active.refresh() && active.windowId == id &&
                     active.window?.isActive == true && active.window?.isFocused == true)
-                if (flow.stage == 1) frames.focused()
+                if (flow.stage == 1) {
+                    frames.focused()
+                    schedule.focused(elapsedRealtime(), svc.launch.elapsed(elapsedRealtime()))
+                }
                 window = id
                 locate(active, Page.CHAT)
-                if (flow.stage == 1) frames.chat()
+                if (flow.stage == 1) {
+                    frames.chat()
+                    schedule.chat(svc.launch.elapsed(elapsedRealtime()))
+                }
                 val scanEnd = elapsedRealtime()
                 if (flow.stage == 1) svc.launch.failure(scanEnd, id)?.let {
                     return end("$it · 本次扫描${scanEnd - scanStart}毫秒")
@@ -202,8 +223,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 surface.reset()
             }
         }
-        if (walk === flow) handler.postDelayed({ poll(flow) },
-            if (flow.stage == 1) 320L else 400L)
+        if (walk === flow) {
+            if (flow.stage == 1) wake(false)
+            else handler.postDelayed({ poll(flow) }, 400)
+        }
     }
 
     private class MissingChild : Exception()
