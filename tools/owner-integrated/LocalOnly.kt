@@ -7,11 +7,12 @@ import android.content.Context
 class LocalOnly : Application() {
     override fun onCreate() {
         super.onCreate()
+        PrivateShare.initialize(noBackupFilesDir)
         Config(this).apps = setOf(PrivateShare.WECHAT)
     }
 }
 
-object BuildConfig { const val VERSION_NAME = "18-local" }
+object BuildConfig { const val VERSION_NAME = "19-local" }
 object Uploader {
     fun start(@Suppress("UNUSED_PARAMETER") ctx: Context) = Unit
     fun wake() = Unit

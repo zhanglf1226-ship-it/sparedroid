@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.tonieeie.sparedroid.ownerqa18" android:versionCode="18" android:versionName="18">
+    package="io.github.tonieeie.sparedroid.ownerqa19" android:versionCode="19" android:versionName="19">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34"/>
-    <application android:name="io.github.tonieeie.sparedroid.LocalOnly" android:allowBackup="false" android:label="主人整合核对 18" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <application android:name="io.github.tonieeie.sparedroid.LocalOnly" android:allowBackup="false" android:label="主人整合核对 19" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="io.github.tonieeie.sparedroid.OwnerActivity" android:exported="false"/>
         <activity-alias android:name=".Launcher" android:targetActivity="io.github.tonieeie.sparedroid.OwnerActivity" android:exported="true">
             <intent-filter>

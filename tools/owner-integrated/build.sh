@@ -21,6 +21,8 @@ for source in "$src"/*.kt; do
     sources+=("$source")
 done
 java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -no-stdlib -no-reflect -cp "$std:$ANDROID_JAR" -d "$d/probe.jar" "${sources[@]}" LocalOnly.kt "$d/AppNotificationListener.kt"
+# The notification service clears the notice gate on connection. Check the actual compiled startup.
+javap -classpath "$d/probe.jar" -c io.github.tonieeie.sparedroid.LocalOnly | grep -F "PrivateShare.initialize:" >/dev/null
 java -cp "$R8_JAR" com.android.tools.r8.D8 --min-api 31 --lib "$ANDROID_JAR" --output "$d" "$d/probe.jar" "$std"
 aapt package -f -M AndroidManifest.xml -S res -I "$ANDROID_JAR" -F "$d/app.apk"
 (cd "$d" && aapt add app.apk classes.dex)
