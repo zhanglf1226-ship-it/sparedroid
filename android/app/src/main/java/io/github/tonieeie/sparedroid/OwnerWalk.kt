@@ -1,0 +1,57 @@
+package io.github.tonieeie.sparedroid
+
+/** A one-shot local observation. Neither completion nor a window number is a send permit. */
+internal class OwnerWalk(private val start: Long) {
+    enum class Page { CHAT, INFO, PROFILE }
+    enum class Action { MENU, CONTACT, CHECK, BACK, FINISHED, STOP }
+    private val pages = listOf(Page.CHAT, Page.INFO, Page.PROFILE, Page.INFO,
+        Page.CHAT, Page.INFO, Page.PROFILE, Page.INFO, Page.CHAT)
+    private val actions = listOf(Action.MENU, Action.CONTACT, Action.CHECK, Action.BACK,
+        Action.MENU, Action.CONTACT, Action.CHECK, Action.BACK, Action.FINISHED)
+    private var step = 0
+    private var chat = -1
+    private var info = -1
+    private var last = start
+    private var checking = false
+    private var closed = false
+    val expected get() = pages.getOrNull(step)
+    val stage get() = step + 1
+
+    fun stop(): Action { closed = true; return Action.STOP }
+
+    fun observe(page: Page, window: Int, now: Long): Action {
+        if (closed || checking || now < last || now - start > 45000 || window < 0 ||
+            expected != page) return stop()
+        when (page) {
+            Page.CHAT -> {
+                if (chat >= 0 && window != chat) return stop()
+                chat = window
+            }
+            Page.INFO -> {
+                if (window == chat || (step == 3 || step == 7) && window != info) return stop()
+                info = window
+            }
+            Page.PROFILE -> if (window == chat || window == info) return stop()
+        }
+        last = now
+        val action = actions[step++]
+        checking = action == Action.CHECK
+        if (action == Action.FINISHED) closed = true
+        return action
+    }
+
+    fun verified(observation: OwnerIdentity.Observation?, now: Long, match: (String) -> Boolean): Action {
+        if (closed || !checking || observation == null || observation.start < last ||
+            now - start > 45000 || now - observation.end !in 0L..1500L ||
+            !runCatching { match(observation.id) }.getOrDefault(false)) return stop()
+        last = now
+        checking = false
+        return Action.BACK
+    }
+}
+
+// Only the isolated QA build implements this interface.
+internal interface OwnerTrial {
+    fun arm()
+    fun finishTrial(): String
+}

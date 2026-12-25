@@ -15,6 +15,7 @@ class OwnerActivity : Activity() {
     private lateinit var column: LinearLayout
     private val record by lazy { OwnerRecord(this) }
     private var session = Any()
+    private var trial: OwnerTrial? = null
     private var waiting = false
     private var showing = false
 
@@ -33,6 +34,15 @@ class OwnerActivity : Activity() {
     }
 
     private fun startButton() {
+        if (runCatching { !record.empty() }.getOrDefault(false)) {
+            val service: Any? = BotAccessibilityService.instance
+            if (service is OwnerTrial) button("自动核对两轮（不发送）") {
+                trial = service
+                display("请立即切回微信，手动打开主人私聊。只在两轮结束或停止后返回这里查看结果。")
+                service.arm()
+                button("停止") { reset(service.finishTrial()); trial = null }
+            }
+        }
         button("开始本机核对") {
             session = Any()
             runCatching {
@@ -47,6 +57,11 @@ class OwnerActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        trial?.let {
+            trial = null
+            reset(it.finishTrial())
+            return
+        }
         if (!waiting) return
         runCatching {
             val seen = checkNotNull(OwnerCapture.current(session))
@@ -79,6 +94,7 @@ class OwnerActivity : Activity() {
 
     override fun onDestroy() {
         if (waiting || showing) OwnerCapture.clear(session)
+        trial?.finishTrial()
         super.onDestroy()
     }
 
