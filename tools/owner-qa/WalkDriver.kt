@@ -20,6 +20,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var window = -1
     private var activity = ""
     private var code = ""
+    private var sawWechat = false
     val running get() = walk != null
 
     fun arm() {
@@ -29,7 +30,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         window = -1
         activity = ""
         result = "等待打开私聊"
-        handler.postDelayed({ end("超时") }, 45000)
+        sawWechat = false
+        handler.postDelayed({
+            end(when {
+                !sawWechat -> "N1 未收到微信窗口事件"
+                walk?.stage == 1 -> "N2 未识别独立聊天窗口"
+                else -> "N3 等待下一页面超时"
+            })
+        }, 45000)
     }
 
     fun finishTrial(): String {
@@ -52,6 +60,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val name = e.className?.toString().orEmpty()
         if (e.packageName?.toString() != PrivateShare.WECHAT) return end("应用改变")
+        sawWechat = true
         if (OwnerIdentity.sameSurface(window, activity, e.windowId, name, true)) return
         val page = if (!name.startsWith("com.tencent.mm.")) null else when (name.substringAfterLast('.')) {
             "ChattingUI", "ChattingUIFragment", "ChattingUI\$a" -> Page.CHAT
