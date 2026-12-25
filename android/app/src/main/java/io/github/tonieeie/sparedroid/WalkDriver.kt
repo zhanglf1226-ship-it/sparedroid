@@ -43,6 +43,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
     private var returns = 0
     private var pending = false
     private var activeStep = 1
+    private var inspectionStart = 0L
     private var window = -1
     private var activity = ""
     private var code = ""
@@ -151,10 +152,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
             return
         }
         if (pending && page == Page.CHAT && window == e.windowId && activity == "structure") return
-        if (pending || page == null || page != flow.expected || e.windowId < 0) return end("页面变化")
+        val widget = name.startsWith("android.widget.") || name.startsWith("android.view.")
+        transitionFault(flow.expected, page, window, e.windowId, pending, waitingReply, widget)?.let {
+            val timing = if (pending) " · 复核第${elapsedRealtime() - inspectionStart}毫秒" else ""
+            return end(it + timing)
+        }
         activity = name
         window = e.windowId
-        advance(flow, page, e)
+        advance(flow, checkNotNull(page), e)
     }
 
     private fun foreground(): Node {
@@ -243,6 +248,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
 
     private fun advance(flow: OwnerWalk, page: Page, e: AccessibilityEvent?) {
         activeStep = flow.stage
+        inspectionStart = elapsedRealtime()
         pending = true
         val scan = InfoScan()
         val expectedShape = shape

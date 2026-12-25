@@ -134,3 +134,18 @@ internal class InfoScan {
         else -> null
     }
 }
+
+/** Diagnostic only. Never turn an unclassified window event into permission to proceed. */
+internal fun transitionFault(
+    expected: OwnerWalk.Page?, actual: OwnerWalk.Page?, previousId: Int, currentId: Int,
+    pending: Boolean, waitingReply: Boolean, widget: Boolean
+): String? = when {
+    currentId < 0 -> "W1 事件缺少窗口编号"
+    pending && currentId != previousId -> "W2 复核期间窗口编号改变"
+    pending && waitingReply -> "W3 等待回执时窗口事件冲突"
+    actual == null && widget -> "W4 未识别控件事件"
+    actual == null -> "W5 未识别页面事件"
+    pending -> "W6 动作前出现另一页面事件"
+    actual != expected -> "W7 页面顺序不符"
+    else -> null
+}
