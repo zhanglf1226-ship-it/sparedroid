@@ -285,6 +285,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                 if (page == Page.CHAT && activeStep in setOf(5, 9)) returns++
                 if (activeStep == 5) {
                     val replay = checkNotNull(run)
+                    code = "S1 最新入站测试码或头像未确认"
+                    owner.fixed?.verifyInbound(root())
                     val ticket = checkNotNull(replay.issue(elapsedRealtime()))
                     waitingReply = true
                     val transport = external
@@ -333,8 +335,27 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                     }
                     Action.BACK -> check(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                     Action.FINISHED -> {
-                        check(run?.complete(elapsedRealtime()) == true)
-                        end("两轮一致，已返回。未发送")
+                        val fixed = owner.fixed
+                        if (fixed == null) {
+                            check(run?.complete(elapsedRealtime()) == true)
+                            end("两轮一致，已返回。未发送")
+                        } else {
+                            code = "S2 发送前复核失败，禁止重试"
+                            val replay = checkNotNull(run)
+                            check(matches == 2 && returns == 2 && clicks == 2 && fixed.agentCheck &&
+                                replay.verifiedTrial(elapsedRealtime()) && owner.permitted())
+                            fixed.stage(root())
+                            handler.postDelayed({
+                                if (walk === flow) runCatching {
+                                    check(owner.permitted() && replay.verifiedTrial(elapsedRealtime()) &&
+                                        elapsedRealtime() < deadline)
+                                    val clicked = fixed.clickOnce(root())
+                                    replay.stop("受控试发结束，禁止重试")
+                                    end(if (clicked) "已点击一次，请在接收端确认" else "点击结果不明，不重试")
+                                }.onFailure { end("S3 未确认发送结果，可能留有草稿，不重试") }
+                            }, 450)
+                            return@runCatching
+                        }
                     }
                     else -> end("已拒绝")
                 }

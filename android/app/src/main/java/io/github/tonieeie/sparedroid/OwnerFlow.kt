@@ -65,6 +65,7 @@ internal class OwnerFlow(private val svc: BotAccessibilityService) {
         }
     }
 
+    val fixed get() = svc.application as? FixedTrial
     private val main = Handler(Looper.getMainLooper())
     private var lease: Any? = null
     var replay: OwnerReplay? = null
@@ -91,7 +92,13 @@ internal class OwnerFlow(private val svc: BotAccessibilityService) {
         removed = false
         replay = OwnerReplay(now())
         launch = OwnerLaunch()
-        status = "等待新通知"
+        status = try {
+            fixed?.let { "仅向主人回复一次。测试码 " + it.armOnce() } ?: "等待新通知"
+        } catch (_: Exception) {
+            cancel()
+            status = "本次机会已使用，禁止重试"
+            return false
+        }
         main.postDelayed({
             if (lease === key) {
                 val incomplete = replay != null
@@ -148,10 +155,12 @@ internal class OwnerFlow(private val svc: BotAccessibilityService) {
         return run.reason + "\n微信移除事件：${removed} · $status"
     }
     fun finished(message: String) {
+        fixed?.discard()
         status = message
         replay = null
     }
     fun cancel() {
+        if (lease != null) fixed?.discard()
         replay?.stop("已取消")
         replay = null
         if (driver.running) driver.finishTrial()

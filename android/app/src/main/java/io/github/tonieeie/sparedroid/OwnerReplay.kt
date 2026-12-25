@@ -74,6 +74,8 @@ internal class OwnerReplay(private val start: Long) {
         return true
     }
 
+    fun verifiedTrial(now: Long) = valid(now) && phase == 3 && external && agentCheck
+
     fun complete(now: Long): Boolean {
         val ok = valid(now) && phase == 3
         val source = if (agentCheck) "Codex 答案正确，真实任务" else if (external) "Orca 验收任务" else "模拟"

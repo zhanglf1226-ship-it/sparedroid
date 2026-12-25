@@ -20,7 +20,7 @@ for source in "$src"/*.kt; do
     esac
     sources+=("$source")
 done
-java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -no-stdlib -no-reflect -cp "$std:$ANDROID_JAR" -d "$d/probe.jar" "${sources[@]}" LocalOnly.kt "$d/AppNotificationListener.kt"
+java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -no-stdlib -no-reflect -cp "$std:$ANDROID_JAR" -d "$d/probe.jar" "${sources[@]}" LocalOnly.kt Once.kt FixedInput.kt "$d/AppNotificationListener.kt"
 # The notification service clears the notice gate on connection. Check the actual compiled startup.
 javap -classpath "$d/probe.jar" -c io.github.tonieeie.sparedroid.LocalOnly | grep -F "PrivateShare.initialize:" >/dev/null
 java -cp "$R8_JAR" com.android.tools.r8.D8 --min-api 31 --lib "$ANDROID_JAR" --output "$d" "$d/probe.jar" "$std"

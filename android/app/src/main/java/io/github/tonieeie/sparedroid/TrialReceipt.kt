@@ -26,3 +26,13 @@ internal class ReceiptChallenge(private val agent: Boolean = false) {
         return fields.drop(3).all { runCatching { java.util.UUID.fromString(it).toString() == it }.getOrDefault(false) }
     }
 }
+
+/** Only the explicitly armed one-shot QA package implements this. */
+internal interface FixedTrial : TrialReceipt {
+    fun armOnce(): String
+    fun matchNotice(body: CharSequence?): Boolean
+    fun verifyInbound(root: android.view.accessibility.AccessibilityNodeInfo)
+    fun stage(root: android.view.accessibility.AccessibilityNodeInfo)
+    fun clickOnce(root: android.view.accessibility.AccessibilityNodeInfo): Boolean
+    fun discard()
+}

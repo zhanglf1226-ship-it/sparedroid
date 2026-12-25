@@ -10,7 +10,7 @@ from pathlib import Path
 
 from receipt import CLI, PHONE, require
 
-APP = "io.github.tonieeie.sparedroid.ownerqa21"
+APP = "io.github.tonieeie.sparedroid.ownerqa22"
 MODEL = "gpt-6.2-sol"
 RUN = "run_72d992810cd5"
 SSH = ["ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6", "meeting-worker-office-wsl"]
@@ -102,7 +102,7 @@ def start_trial(folder):
         require(process.wait(timeout=5) == 0)
     with (folder / "phone-start.json").open("x") as log:
         start = cli("worker-start", "--run", RUN, "--worktree", "current", "--agent", "codex",
-                    "--model", MODEL, "--task-title", "QA21 phone arithmetic", "--spec", prompt)
+                    "--model", MODEL, "--task-title", "QA22 phone arithmetic", "--spec", prompt)
         json.dump({"key": key, "start": start}, log)
     print("ADMITTED", start["result"]["taskId"], start["result"]["dispatchId"])
 

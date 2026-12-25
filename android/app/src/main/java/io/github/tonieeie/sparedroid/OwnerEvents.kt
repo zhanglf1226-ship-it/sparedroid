@@ -39,6 +39,8 @@ internal object OwnerEvents {
         if (run.ready(elapsedRealtime())) {
             val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
             val other = n.extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+            if (flow.fixed?.matchNotice(n.extras?.getCharSequence(Notification.EXTRA_TEXT)) == false)
+                return run.stop("通知未精确匹配测试码")
             flow.open(run, checkNotNull(intent), title, other)
         }
     }
