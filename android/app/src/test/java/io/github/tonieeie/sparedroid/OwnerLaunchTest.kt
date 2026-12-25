@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OwnerLaunchTest {
+    @Test fun windowFallbackIsStrict() {
+        val frames = LaunchFrames()
+        frames.primary(null)
+        frames.primary(false)
+        frames.primary(true)
+        assertFalse(frames.allowFallback(2, true, true, true))
+        assertFalse(frames.allowFallback(1, false, true, true))
+        assertFalse(frames.allowFallback(1, true, false, true))
+        assertFalse(frames.allowFallback(1, true, true, false))
+        assertTrue(frames.allowFallback(1, true, true, true))
+        frames.focused()
+        frames.chat()
+        assertEquals("采样3 空根1 非微信1 备用1 聚焦1 聊天结构1", frames.summary())
+    }
     @Test fun hintLifetime() {
         assertTrue(freshHint(1,600000,3,3))
         assertFalse(freshHint(1,600001,3,3))

@@ -50,6 +50,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var deadline = 0L
     private var diagnostic = ""
     private var shape = ""
+    private var frames = LaunchFrames()
     private var sawWechat = false
     val running get() = walk != null
 
@@ -76,6 +77,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         window = -1
         activity = ""
         result = "等待打开私聊"
+        frames = LaunchFrames()
         sawWechat = false
         handler.postDelayed({
             end(when {
@@ -98,6 +100,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             result += "\n" + it.reason
             if (NoticeProbe.replay === it) NoticeProbe.replay = null
         }
+        result += "\n" + frames.summary()
         svc.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
@@ -134,6 +137,29 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         advance(flow, page, e)
     }
 
+    private fun foreground(): Node {
+        val primary = svc.rootInActiveWindow
+        val wx = primary?.let { it.packageName?.toString() == PrivateShare.WECHAT }
+        if (walk?.stage == 1) frames.primary(wx)
+        if (primary != null && wx == true) return primary
+        // A contradictory primary is a veto. Only inspect an alternative if
+        // there is no current root, or a known stale root has already lost focus.
+        if (primary != null) {
+            val old = checkNotNull(primary.window)
+            check(!old.isActive && !old.isFocused)
+        }
+        code = "未找到唯一聚焦窗口"
+        val active = svc.windows.filter { it.isActive || it.isFocused }
+        val app = active.single()
+        val focusedApp = app.isActive && app.isFocused &&
+            app.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        check(focusedApp)
+        val node = checkNotNull(app.root)
+        check(frames.allowFallback(active.size, focusedApp, app.id == node.windowId,
+            node.packageName?.toString() == PrivateShare.WECHAT))
+        return node
+    }
+
     private fun poll(flow: OwnerWalk) {
         if (walk !== flow) return
         if (run?.valid(elapsedRealtime()) != true) return end("通知已失效")
@@ -150,14 +176,16 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (!pending && flow.expected == Page.CHAT) {
             code = "未发现活动微信窗口"
             runCatching {
-                val active = checkNotNull(svc.rootInActiveWindow)
+                val active = if (flow.stage == 1) foreground() else checkNotNull(svc.rootInActiveWindow)
                 check(active.packageName?.toString() == PrivateShare.WECHAT)
                 code = "微信窗口未聚焦"
                 val id = active.windowId
                 check(id >= 0 && active.refresh() && active.windowId == id &&
                     active.window?.isActive == true && active.window?.isFocused == true)
+                if (flow.stage == 1) frames.focused()
                 window = id
                 locate(active, Page.CHAT)
+                if (flow.stage == 1) frames.chat()
                 val scanEnd = elapsedRealtime()
                 if (flow.stage == 1) svc.launch.failure(scanEnd, id)?.let {
                     return end("$it · 本次扫描${scanEnd - scanStart}毫秒")

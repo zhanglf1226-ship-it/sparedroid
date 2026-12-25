@@ -32,3 +32,30 @@ internal class OwnerLaunch {
 
 internal fun freshHint(created: Long, now: Long, boot: Int, currentBoot: Int) =
     boot >= 0 && boot == currentBoot && created >= 0 && now >= created && now - created < 600000L
+
+/** No title, node text, package names or window IDs in diagnostic output. */
+internal class LaunchFrames {
+    private var samples = 0
+    private var missing = 0
+    private var other = 0
+    private var fallback = 0
+    private var focused = 0
+    private var chat = 0
+
+    fun primary(wechat: Boolean?) {
+        samples++
+        if (wechat == null) missing++
+        if (wechat == false) other++
+    }
+
+    fun allowFallback(activeCount: Int, focusedApp: Boolean, sameWindow: Boolean,
+                      wechat: Boolean): Boolean {
+        if (activeCount != 1 || !focusedApp || !sameWindow || !wechat) return false
+        fallback++
+        return true
+    }
+
+    fun focused() { focused++ }
+    fun chat() { chat++ }
+    fun summary() = "采样$samples 空根$missing 非微信$other 备用$fallback 聚焦$focused 聊天结构$chat"
+}
