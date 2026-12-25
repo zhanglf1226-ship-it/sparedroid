@@ -13,7 +13,7 @@ import android.widget.TextView
 class OwnerActivity : Activity() {
     private lateinit var column: LinearLayout
     private val record by lazy { OwnerRecord(this) }
-    private val session = Any()
+    private var session = Any()
     private var waiting = false
     private var showing = false
 
@@ -28,7 +28,12 @@ class OwnerActivity : Activity() {
         }
         setContentView(column)
         display("仅核对身份，不发送。点击开始后，在微信打开唯一主人的联系人资料页，停留两秒，再从最近任务返回。请在 90 秒内完成，读取后 30 秒内核对。")
+        startButton()
+    }
+
+    private fun startButton() {
         button("开始本机核对") {
+            session = Any()
             runCatching {
                 check(BotAccessibilityService.instance != null && !Config(this).dumpMode)
                 OwnerCapture.start(session) { if (!isDestroyed) reset("已超时") }
@@ -52,7 +57,8 @@ class OwnerActivity : Activity() {
             showing = true
             val confirmation = OwnerIdentity.Confirmation(seen)
             display("请独立核实这确实是唯一主人的微信 ID，不能只看昵称。\n\n${seen.id}\n\n确认后仅保存本机校验值，不能自动改绑。")
-            column.postDelayed({ if (showing) reset("已失效") },
+            val currentSession = session
+            column.postDelayed({ if (showing && currentSession === session) reset("已失效") },
                 (seen.end + 30000 - SystemClock.elapsedRealtime()).coerceAtLeast(0))
             button("取消") { finish() }
             button("确认这是主人") {
@@ -62,7 +68,7 @@ class OwnerActivity : Activity() {
                     reset("已在本机确认。自动发送仍关闭。")
                 }.onFailure { reset("确认失败，未授权发送。") }
             }
-        }.onFailure { reset("未取得新鲜且一致的资料，已拒绝。") }
+        }.onFailure { reset("已拒绝。"+ OwnerCapture.reason) }
     }
 
     override fun onPause() {
@@ -80,6 +86,7 @@ class OwnerActivity : Activity() {
         waiting = false
         showing = false
         display(message)
+        startButton()
         button("返回") { finish() }
     }
 

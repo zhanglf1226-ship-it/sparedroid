@@ -14,6 +14,9 @@ internal object OwnerCapture {
         private set
     private var ticket: Any? = null
     private var deadline = 0L
+    var reason = "请重新开始"
+        private set
+    private var profileWindow = -1
     private var reading = false
     private var candidate: OwnerIdentity.Observation? = null
     private val profiles = setOf("ContactInfoUI", "ContactProfileUI", "ContactInfoNewUI")
@@ -22,6 +25,7 @@ internal object OwnerCapture {
         check(!active)
         active = true
         if (CommandRunner.busy) { active = false; error("busy") }
+        reason = "A1 未收到微信窗口事件"
         ticket = key
         deadline = SystemClock.elapsedRealtime() + 90000
         handler.postDelayed({ if (ticket === key) { clear(); done() } }, 90000)
@@ -30,6 +34,7 @@ internal object OwnerCapture {
     fun clear(owner: Any? = null) {
         if (owner != null && ticket !== owner) return
         ticket = null
+        profileWindow = -1
         reading = false
         candidate = null
         active = false
@@ -47,41 +52,62 @@ internal object OwnerCapture {
         val page = e.className?.toString().orEmpty()
         val profile = e.packageName?.toString() == PrivateShare.WECHAT &&
             page.startsWith("com.tencent.mm.") && page.substringAfterLast('.') in profiles
-        if (reading || (candidate != null && profile)) return clear()
+        if (reading && profile && e.windowId == profileWindow) return
+        if (reading || (candidate != null && profile)) {
+            reason = "B1 窗口发生切换"
+            return clear()
+        }
+        if (!profile && candidate == null && e.packageName?.toString() == PrivateShare.WECHAT)
+            reason = "A2 未识别微信联系人资料页"
         if (!profile || candidate != null) return
         reading = true
+        reason = "B2 资料页停留时间不足"
         val window = e.windowId
+        profileWindow = window
         val reader = OwnerIdentity.Observation.Reader(window)
         fun sample() {
             if (ticket !== key) return
             runCatching {
                 check(SystemClock.elapsedRealtime() < deadline && !Config(service).dumpMode)
+                reason = "B3 无活动窗口"
                 val root = checkNotNull(service.rootInActiveWindow)
-                check(root.refresh() && root.windowId == window && root.window?.isActive == true &&
+                reason = "B4 活动窗口与事件不符"
+                check(window >= 0 && root.refresh() && root.windowId == window)
+                reason = "B5 窗口未聚焦"
+                check(root.window?.isActive == true &&
                     root.window?.isFocused == true)
                 val fields = mutableListOf<OwnerIdentity.Field>()
                 var nodes = 0
                 fun visit(node: AccessibilityNodeInfo, depth: Int) {
-                    check(++nodes <= 400 && depth <= 32 && node.windowId == window &&
+                    reason = "C1 控件来源或层级异常"
+                    check(++nodes <= 900 && depth <= 42 && node.windowId == window &&
                         node.packageName?.toString() == PrivateShare.WECHAT)
-                    if (node.isVisibleToUser) {
+                    val box = Rect().also { node.getBoundsInScreen(it) }
+                    if (node.isVisibleToUser && !box.isEmpty) {
+                        reason = "C2 有可编辑控件"
                         check(!node.isEditable)
-                        val box = Rect().also { node.getBoundsInScreen(it) }
+
                         for (raw in listOf(node.text, node.contentDescription)) {
                             val text = raw?.toString()?.trim().orEmpty()
                             if (text.isNotEmpty()) {
-                                check(!box.isEmpty)
                                 fields.add(OwnerIdentity.Field(text, box.left, box.right, box.centerY()))
                             }
                         }
                     }
-                    for (i in 0 until node.childCount) visit(checkNotNull(node.getChild(i)), depth + 1)
+                    for (i in 0 until node.childCount) {
+                        reason = "C3 控件树不完整"
+                        visit(checkNotNull(node.getChild(i)), depth + 1)
+                    }
                 }
                 visit(root, 0)
-                candidate = reader.sample(window, OwnerIdentity.extract(fields), SystemClock.elapsedRealtime())
+                reason = OwnerIdentity.issue(fields)
+                val id = checkNotNull(OwnerIdentity.extract(fields))
+                reason = "D4 三次读取不一致或间隔异常"
+                candidate = reader.sample(window, id, SystemClock.elapsedRealtime())
                 check(!reader.rejected)
                 if (candidate == null) handler.postDelayed({ sample() }, 350)
                 else {
+                    reason = "E1 核对已过期或中断"
                     reading = false
                     handler.postDelayed({ clear(key) }, 30000)
                 }

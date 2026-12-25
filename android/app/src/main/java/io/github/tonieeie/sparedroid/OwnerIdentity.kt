@@ -8,6 +8,12 @@ internal object OwnerIdentity {
     private val inline = Regex("""(?i)(微信号|微信ID|WeChat ID|ID)\s*[:：]\s*(\S+)""")
     class Field(val text: String, val left: Int, val right: Int, val y: Int)
 
+    fun issue(fields: List<Field>): String = when (fields.count { label.matches(it.text) || prefix.matches(it.text) }) {
+        0 -> "D1 找不到 ID 标签"
+        1 -> "D2 ID 行不唯一或格式不符"
+        else -> "D3 多个 ID 标签"
+    }
+
     fun extract(fields: List<Field>): String? {
         val row = fields.singleOrNull { label.matches(it.text) || prefix.matches(it.text) } ?: return null
         val adjacent = fields.filter { it !== row && it.left >= row.right && kotlin.math.abs(it.y - row.y) < 22 }
