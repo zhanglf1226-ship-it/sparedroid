@@ -52,7 +52,7 @@ class LocalOnly : Application(), FixedTrial {
     }
 }
 
-object BuildConfig { const val VERSION_NAME = "22-local" }
+object BuildConfig { const val VERSION_NAME = "23-local" }
 object Uploader {
     fun start(@Suppress("UNUSED_PARAMETER") ctx: Context) = Unit
     fun wake() = Unit
