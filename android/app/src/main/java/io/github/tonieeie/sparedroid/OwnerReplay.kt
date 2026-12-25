@@ -75,12 +75,3 @@ internal class OwnerReplay(private val start: Long) {
         return ok
     }
 }
-
-internal interface NoticeTrial {
-    fun prepare()
-    fun bound(match: Boolean): String
-    fun listen(): Boolean
-    fun report(): String
-    fun ready(): Boolean
-    fun cancel()
-}

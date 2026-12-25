@@ -50,12 +50,6 @@ internal class OwnerWalk(private val start: Long) {
     }
 }
 
-// Only the isolated QA build implements this interface.
-internal interface OwnerTrial {
-    fun arm()
-    fun finishTrial(): String
-}
-
 /** Structural evidence is valid only across consecutive scans of the same surface. */
 internal class ChatSurface {
     private var first = -1L

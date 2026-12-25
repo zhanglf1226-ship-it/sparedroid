@@ -21,6 +21,7 @@ import org.json.JSONObject
 class AppNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
+        OwnerEvents.connect()
         PrivateShare.notices.clear()
         Status.listenerConnected = true
         Uploader.start(this)
@@ -28,14 +29,19 @@ class AppNotificationListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        OwnerEvents.disconnect()
         PrivateShare.notices.clear()
         Status.listenerConnected = false
         Status.error("通知监听被系统断开")
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification) = OwnerEvents.removed(sbn)
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         // 同上：系统回调里出任何错都接住，不让整个 App 崩掉。
         try {
+            // No registry entry, upload, or legacy automatic response during local QA.
+            if (OwnerEvents.consume(sbn)) return
             handle(sbn)
         } catch (t: Throwable) {
             Status.error("通知处理出错：$t")

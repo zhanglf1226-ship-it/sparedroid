@@ -29,7 +29,8 @@ object CommandRunner {
 
     fun submit(ctx: Context, cmd: JSONObject) {
         val app = ctx.applicationContext
-        exec.execute { run(app, cmd) }
+        val blocked = OwnerCapture.active || OwnerLane.local.active
+        exec.execute { run(app, cmd, blocked) }
     }
 
     /**
@@ -90,7 +91,7 @@ object CommandRunner {
         dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
-    private fun run(ctx: Context, cmd: JSONObject) {
+    private fun run(ctx: Context, cmd: JSONObject, blocked: Boolean) {
         val id = cmd.optString("id")
         val type = cmd.optString("type")
         val args = cmd.optJSONObject("args") ?: JSONObject()
@@ -104,7 +105,7 @@ object CommandRunner {
         val svc = BotAccessibilityService.instance
 
         try {
-            if (OwnerCapture.active) {
+            if (blocked || OwnerCapture.active || OwnerLane.local.active) {
                 result.put("ok", false).put("error", "local_identity_check")
                 return
             }

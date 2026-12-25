@@ -12,7 +12,7 @@ import io.github.tonieeie.sparedroid.OwnerWalk.Action
 import io.github.tonieeie.sparedroid.OwnerWalk.Page
 
 /** Local, explicitly armed QA only. No input, send, gesture or notification APIs. */
-internal class WalkDriver(private val svc: BotAccessibilityService) {
+internal class WalkDriver(private val svc: BotAccessibilityService, private val owner: OwnerFlow) {
     private var run: OwnerReplay? = null
     private var waitingReply = false
     private val handler = Handler(Looper.getMainLooper())
@@ -69,7 +69,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
 
     fun arm() {
         if (running || OwnerCapture.active) return
-        val replay = NoticeProbe.replay
+        val replay = owner.replay
         if (replay == null || !replay.begin(elapsedRealtime())) {
             result = "通知已失效，拒绝启动"
             return
@@ -112,10 +112,9 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         run?.let {
             if (it.valid(elapsedRealtime())) it.stop("核对未完成")
             result += "\n" + it.reason
-            if (NoticeProbe.replay === it) NoticeProbe.replay = null
         }
         result += "\n" + frames.summary() + "\n" + schedule.timing() + "\n" + frames.transitions()
-        svc.finished(result)
+        owner.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
         OwnerCapture.clear(flow)
@@ -131,7 +130,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (e.packageName?.toString() != PrivateShare.WECHAT) return end("应用改变")
         sawWechat = true
         if (flow.stage == 1) {
-            frames.windowEvent(svc.launch.elapsed(elapsedRealtime()))
+            frames.windowEvent(owner.launch.elapsed(elapsedRealtime()))
             wake(true)
         }
         if (OwnerIdentity.sameSurface(window, activity, e.windowId, name, true)) return
@@ -188,7 +187,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (run?.valid(elapsedRealtime()) != true) return end("通知已失效")
         if (elapsedRealtime() >= deadline) return end(diagnostic)
         val scanStart = elapsedRealtime()
-        if (flow.stage == 1) svc.launch.failure(scanStart)?.let {
+        if (flow.stage == 1) owner.launch.failure(scanStart)?.let {
             return end("$it · 扫描前 · $diagnostic")
         }
         if (waitingReply) {
@@ -207,16 +206,16 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     active.window?.isActive == true && active.window?.isFocused == true)
                 if (flow.stage == 1) {
                     frames.focused()
-                    schedule.focused(elapsedRealtime(), svc.launch.elapsed(elapsedRealtime()))
+                    schedule.focused(elapsedRealtime(), owner.launch.elapsed(elapsedRealtime()))
                 }
                 window = id
                 locate(active, Page.CHAT)
                 if (flow.stage == 1) {
                     frames.chat()
-                    schedule.chat(svc.launch.elapsed(elapsedRealtime()))
+                    schedule.chat(owner.launch.elapsed(elapsedRealtime()))
                 }
                 val scanEnd = elapsedRealtime()
-                if (flow.stage == 1) svc.launch.failure(scanEnd, id)?.let {
+                if (flow.stage == 1) owner.launch.failure(scanEnd, id)?.let {
                     return end("$it · 本次扫描${scanEnd - scanStart}毫秒")
                 }
                 diagnostic = if (hint != null && hint != id) "事件窗口冲突" else "结构尚未稳定"
@@ -253,6 +252,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         fun inspect() {
             if (walk === flow) runCatching {
                 if (run?.valid(elapsedRealtime()) != true) return@runCatching end("通知已失效")
+                code = "核对条件已改变"
+                check(owner.permitted())
                 code = "窗口失焦"
                 val root = root()
                 var next = action
@@ -285,9 +286,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     waitingReply = true
                     handler.postDelayed({
                         if (walk === flow) runCatching {
-                            check(replay.returned(ticket, elapsedRealtime()))
+                            check(owner.permitted() && replay.returned(ticket, elapsedRealtime()))
                             check(locate(root(), Page.CHAT) == target && shape == expectedShape)
+                            check(elapsedRealtime() < deadline && replay.valid(elapsedRealtime()))
+                            root()
                             check(target != null && target.refresh() && target.windowId == window &&
+                                target.packageName?.toString() == PrivateShare.WECHAT &&
                                 target.isEnabled && target.isVisibleToUser && target.isClickable)
                             check(target.performAction(Node.ACTION_CLICK))
                             waitingReply = false

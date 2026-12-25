@@ -40,6 +40,7 @@ fun norm(s: String): String = NORM_RE.replace(s, " ").trim(' ')
  */
 class BotAccessibilityService : AccessibilityService() {
 
+    internal val ownerFlow = OwnerFlow(this)
     private val main = Handler(Looper.getMainLooper())
     private lateinit var cfg: Config
     private var lastAutoDumpAt = 0L
@@ -64,13 +65,13 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun markDisconnected() {
-        OwnerCapture.clear()
+        ownerFlow.disconnect()
         if (instance === this) instance = null
         Status.accessibilityConnected = false
         Status.error("无障碍服务被关闭")
     }
 
-    override fun onInterrupt() = OwnerCapture.clear()
+    override fun onInterrupt() = ownerFlow.disconnect()
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         // 系统回调里抛出的异常会让整个 App 崩掉，有的手机会顺手把崩过的无障碍服务关掉。
@@ -82,8 +83,8 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun onEvent(e: AccessibilityEvent) {
-        if (OwnerCapture.active) {
-            runCatching { OwnerCapture.event(this, e) }.onFailure { OwnerCapture.clear() }
+        if (OwnerCapture.active || OwnerLane.local.active) {
+            runCatching { ownerFlow.event(e) }.onFailure { ownerFlow.disconnect() }
             return
         }
         if (e.packageName?.toString() !in cfg.apps) return
@@ -102,7 +103,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     fun enqueueDump(reason: String, activity: String? = null) {
-        if (OwnerCapture.active) return
+        if (OwnerCapture.active || OwnerLane.local.active) return
         val root = appRoot() ?: return
         val payload = JSONObject().apply {
             put("reason", reason)
