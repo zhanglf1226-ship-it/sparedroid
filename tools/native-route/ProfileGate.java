@@ -1,6 +1,20 @@
 import java.util.regex.*;
 
 final class ProfileGate {
+    static final class Reads {
+        private String first;
+        private int window;
+        int count;
+        boolean conflict;
+        void add(int current,String value) {
+            if(value==null || conflict)return;
+            if(count==0){ first=value; window=current; }
+            if(window!=current || !first.equals(value)){ conflict=true; return; }
+            count++;
+        }
+        boolean passed(){return count>=3 && !conflict;}
+    }
+
     static boolean chat(int menus,int editors,int exactTitles,int exactAvatars,int conflicts) {
         return menus==1 && editors==1 && conflicts==0 &&
             (exactTitles==1 || exactTitles==0 && exactAvatars>0);

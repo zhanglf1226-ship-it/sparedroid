@@ -21,6 +21,21 @@ public class ProfileGateTest {
         assert !ProfileGate.label("名字");
         assert "Demo".equals(ProfileGate.avatar("Demo头像"));
         assert ProfileGate.avatar("Demo")==null;
-        System.out.println("21 profile checks passed");
+        ProfileGate.Reads r=new ProfileGate.Reads();
+        r.add(1,null);
+        assert r.count==0;
+        r.add(1,"Test_1");r.add(1,"Test_1");
+        assert !r.passed() && !r.conflict && r.count==2;
+        r.add(1,"Test_1");
+        assert r.passed();
+        r=new ProfileGate.Reads();
+        r.add(1,"Test_1");r.add(1,"test_1");
+        assert r.conflict && !r.passed();
+        r.add(1,"Test_1");r.add(1,"Test_1");
+        assert !r.passed();
+        r=new ProfileGate.Reads();
+        r.add(1,"Test_1");r.add(2,"Test_1");
+        assert r.conflict && !r.passed();
+        System.out.println("27 profile checks passed");
     }
 }

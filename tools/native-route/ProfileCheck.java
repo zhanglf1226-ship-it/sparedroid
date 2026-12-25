@@ -34,7 +34,7 @@ final class ProfileCheck {
     static class Frame {
         final int mode;
         final String pin;
-        int nodes, editors, titles, avatars, conflicts, menus, labels;
+        int window, nodes, editors, titles, avatars, conflicts, menus, labels;
         boolean infoTitle, group, truncated;
         AccessibilityNodeInfo menu;
         Set<AccessibilityNodeInfo> cards=new HashSet<>();
@@ -113,7 +113,9 @@ final class ProfileCheck {
         Frame f=new Frame(mode,pin);
         AccessibilityNodeInfo n=ui.getRootInActiveWindow();
         if(!wx(n))return f;
-        n.refresh(); f.visit(n,0);
+        if(!n.refresh())return f;
+        f.window=n.getWindowId();
+        f.visit(n,0);
         return f;
     }
     static boolean click(UiAutomation ui, AccessibilityNodeInfo b,String page) throws Exception {
@@ -157,21 +159,27 @@ final class ProfileCheck {
             out("info_window",info);out("info_title",titles);out("group_warning",groups);
             out("owner_cards",cards);out("card_clicked",card?1:0);
             if(!card)return;
-            int seen=0,labels=0,valid=0;String first=null;boolean different=false;
-            for(int i=0;i<9;i++){
-                Thread.sleep(190);
-                if(!focus(PROFILE))continue;
+            int seen=0, labels=0;
+            ProfileGate.Reads reads=new ProfileGate.Reads();
+            for(int i=0;i<12;i++){
+                Thread.sleep(90);
+                if(!focus(PROFILE)){
+                    if(seen!=0)break;
+                    continue;
+                }
                 seen=1;
                 Frame f=frame(ui,2,pin);
                 String id=f.id();
                 labels=Math.max(labels,f.labels);
-                if(id==null || !focus(PROFILE))continue;
-                if(first==null)first=id;
-                if(!id.equals(first))different=true;
-                if(++valid>=3)break;
+                if(f.labels>1 || f.truncated){reads.conflict=true;break;}
+                if(!focus(PROFILE))break;
+                reads.add(f.window,id);
+                if(reads.passed() || reads.conflict)break;
             }
-            out("profile_window",seen);out("id_labels",labels);out("id_reads",valid);
-            out("id_consistent",valid==3 && !different?1:0);
+            out("profile_window",seen);out("id_labels",labels);out("id_reads",reads.count);
+            out("id_conflict",reads.conflict?1:0);
+            out("id_incomplete",!reads.conflict && reads.count<3?1:0);
+            out("id_consistent",reads.passed()?1:0);
         } finally {
             if(card && focus(PROFILE)){ui.performGlobalAction(1);Thread.sleep(450);}
             if(focus(INFO))ui.performGlobalAction(1);
