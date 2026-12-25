@@ -17,6 +17,25 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var waitingReply = false
     private val handler = Handler(Looper.getMainLooper())
     private var walk: OwnerWalk? = null
+    private var collectName = false
+    private var captured: String? = null
+
+    fun bindingName(id: Int): String? {
+        check(!running && id >= 0)
+        window = id
+        activity = "com.tencent.mm.SingleChatInfoUI"
+        collectName = true
+        try {
+            locate(root(), Page.INFO)
+            return captured
+        } finally {
+            collectName = false
+            captured = null
+            activity = ""
+            window = -1
+        }
+    }
+
     private var result = "未启动"
     private var clicks = 0
     private var matches = 0
@@ -79,6 +98,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             result += "\n" + it.reason
             if (NoticeProbe.replay === it) NoticeProbe.replay = null
         }
+        svc.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
         OwnerCapture.clear(flow)
@@ -117,6 +137,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (walk !== flow) return
         if (run?.valid(elapsedRealtime()) != true) return end("通知已失效")
         if (elapsedRealtime() >= deadline) return end(diagnostic)
+        if (flow.stage == 1 && elapsedRealtime() > deadline - 39000)
+            return end("入口后未能及时核对 · $diagnostic")
         if (waitingReply) {
             if (runCatching { root() }.isFailure) return end("等待期间窗口变化")
             handler.postDelayed({ poll(flow) }, 400)
@@ -133,6 +155,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     active.window?.isActive == true && active.window?.isFocused == true)
                 window = id
                 locate(active, Page.CHAT)
+                if (flow.stage == 1 && !svc.launch.arrived(elapsedRealtime(), id))
+                    return end("入口超时或目标变化")
                 diagnostic = if (hint != null && hint != id) "事件窗口冲突" else "结构尚未稳定"
                 if (surface.observe(id, shape, hint, elapsedRealtime())) {
                     activity = "structure"
@@ -324,6 +348,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         }
         visit(root, 0)
         if (page == Page.INFO) {
+            check(activity.endsWith(".SingleChatInfoUI"))
+            if (collectName && title && captions.size == 1) {
+                val entry = captions.entries.single()
+                if (entry.key !in actions) captured = entry.value.singleOrNull()?.text?.toString()
+                    ?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
+            }
             val paired = photos.keys.intersect(captions.keys)
             val card = paired.singleOrNull()
             val single = activity.endsWith(".SingleChatInfoUI")

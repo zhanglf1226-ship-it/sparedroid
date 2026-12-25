@@ -6,7 +6,7 @@ import android.os.SystemClock.elapsedRealtime
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
-/** All callbacks are on the main thread. No calls to activeNotifications or actions. */
+/** All callbacks are on the main thread. Only foreground, single-use contentIntent navigation. */
 class NoticeProbe : NotificationListenerService() {
     companion object {
         internal var connected = false
@@ -36,6 +36,11 @@ class NoticeProbe : NotificationListenerService() {
                 n.extras?.get(Notification.EXTRA_IS_GROUP_CONVERSATION) as? Boolean,
                 System.currentTimeMillis() - sbn.postTime,
                 !n.shortcutId.isNullOrBlank() || n.locusId != null)
+            if (run.ready(elapsedRealtime())) {
+                val title = n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+                val other = n.extras?.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+                checkNotNull(BotAccessibilityService.instance).open(run, checkNotNull(intent), title, other)
+            }
         }.onFailure { run.stop("来源校验失败") }
     }
 

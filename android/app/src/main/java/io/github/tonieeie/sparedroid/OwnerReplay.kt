@@ -1,7 +1,7 @@
 package io.github.tonieeie.sparedroid
 
 /**
- * Manual QA only. Receipt identity is process-local. No notification key, title,
+ * Isolated QA only. Receipt identity is process-local. No notification key, title,
  * body or account identifier. There is deliberately no delivery capability.
  */
 internal class OwnerReplay(private val start: Long) {
@@ -77,6 +77,8 @@ internal class OwnerReplay(private val start: Long) {
 }
 
 internal interface NoticeTrial {
+    fun prepare()
+    fun bound(match: Boolean): String
     fun listen(): Boolean
     fun report(): String
     fun ready(): Boolean

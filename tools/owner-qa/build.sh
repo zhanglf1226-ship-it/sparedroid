@@ -7,7 +7,7 @@ trap 'rm -rf "$d"' EXIT
 src=../../android/app/src/main/java/io/github/tonieeie/sparedroid
 lib=$(echo ~/.gradle/wrapper/dists/gradle-8.9-bin/*/gradle-8.9/lib)
 std=$(echo "$lib"/kotlin-stdlib-*.jar)
-java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -no-stdlib -no-reflect -cp "$std:$ANDROID_JAR" -d "$d/probe.jar" "$src"/Owner{Activity,Identity,Record,Capture,Walk,Notice,Replay}.kt Offline.kt WalkDriver.kt NoticeProbe.kt
+java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -jvm-target 17 -no-stdlib -no-reflect -cp "$std:$ANDROID_JAR" -d "$d/probe.jar" "$src"/Owner{Activity,Identity,Record,Capture,Walk,Notice,Replay,Launch}.kt Offline.kt WalkDriver.kt NoticeProbe.kt
 java -cp "$R8_JAR" com.android.tools.r8.D8 --min-api 31 --lib "$ANDROID_JAR" --output "$d" "$d/probe.jar" "$std"
 aapt package -f -M AndroidManifest.xml -S res -I "$ANDROID_JAR" -F "$d/app.apk"
 (cd "$d" && aapt add app.apk classes.dex)

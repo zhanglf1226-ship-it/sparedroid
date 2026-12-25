@@ -36,14 +36,7 @@ class OwnerActivity : Activity() {
     private var listening: NoticeTrial? = null
     private fun noticePanel(service: NoticeTrial) {
         if (listening !== service || isDestroyed || isFinishing) return
-        display(service.report() + "\n等原机器人处理完，确认微信停在主人私聊，再点核对并切回微信。")
-        if (service.ready() && service is OwnerTrial) button("已确认主人私聊，模拟异步核对") {
-            listening = null
-            trial = service
-            display("立即切回主人聊天页，保持 30 秒后返回。")
-            service.arm()
-            button("停止") { reset(service.finishTrial()); trial = null }
-        }
+        display(service.report() + "\n请保持此页在前台，收到匹配的新通知后自动核对两轮。结束后返回查看结果。")
         button("刷新状态") { noticePanel(service) }
         button("结束监听") { service.cancel(); listening = null; reset("已结束") }
     }
@@ -51,11 +44,11 @@ class OwnerActivity : Activity() {
     private fun startButton() {
         if (runCatching { !record.empty() }.getOrDefault(false)) {
             val service: Any? = BotAccessibilityService.instance
-            if (service is NoticeTrial) button("等待一条微信通知") {
+            if (service is NoticeTrial) button("等待新通知并自动核对") {
                 if (service.listen()) {
                     listening = service
                     noticePanel(service)
-                } else reset("通知服务未就绪")
+                } else reset(service.report())
             } else if (service is OwnerTrial) button("自动核对两轮（不发送）") {
                 trial = service
                 display("请立即切回微信，手动打开主人私聊。只在两轮结束或停止后返回这里查看结果。")
@@ -67,6 +60,7 @@ class OwnerActivity : Activity() {
             session = Any()
             runCatching {
                 check(BotAccessibilityService.instance != null && !Config(this).dumpMode)
+                (BotAccessibilityService.instance as? NoticeTrial)?.prepare()
                 OwnerCapture.start(session) { if (!isDestroyed) reset("已超时") }
                 waiting = true
                 display("请切换至微信，打开主人的联系人资料页，再返回这里。")
@@ -87,7 +81,9 @@ class OwnerActivity : Activity() {
         runCatching {
             val seen = checkNotNull(OwnerCapture.current(session))
             if (!record.empty()) {
-                reset(if (record.matches(seen.id)) "与本机记录一致，未授权发送。" else "不匹配或记录异常，已拒绝。")
+                val match = record.matches(seen.id)
+                val extra = (BotAccessibilityService.instance as? NoticeTrial)?.bound(match).orEmpty()
+                reset(if (match) "与本机记录一致，未授权发送。$extra" else "不匹配或记录异常，已拒绝。")
                 return
             }
             waiting = false
@@ -102,7 +98,8 @@ class OwnerActivity : Activity() {
                 runCatching {
                     check(confirmation.decide(OwnerCapture.current(session), SystemClock.elapsedRealtime(),
                         hasWindowFocus() && !Config(this).dumpMode, record::empty, record::enroll))
-                    reset("已在本机确认。自动发送仍关闭。")
+                    val extra = (BotAccessibilityService.instance as? NoticeTrial)?.bound(true).orEmpty()
+                    reset("已在本机确认。自动发送仍关闭。$extra")
                 }.onFailure { reset("确认失败，未授权发送。") }
             }
         }.onFailure { reset("已拒绝。"+ OwnerCapture.reason) }
