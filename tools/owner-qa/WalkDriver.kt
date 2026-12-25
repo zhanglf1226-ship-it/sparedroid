@@ -150,6 +150,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 root()
                 when (next) {
                     Action.MENU, Action.CONTACT -> {
+                        if (next == Action.CONTACT) check(locate(root(), page) == target)
                         check(target != null && target.refresh() && target.windowId == window &&
                             target.packageName?.toString() == PrivateShare.WECHAT &&
                             target.isVisibleToUser && target.isEnabled && target.isClickable)
@@ -177,26 +178,34 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         var title = false
         val labelled = mutableSetOf<Node>()
         val bare = mutableSetOf<Node>()
+        val modes = mutableListOf<String>()
+        val emoji = mutableListOf<String>()
+        val more = mutableListOf<String>()
+        val photos = mutableMapOf<Node, MutableSet<Node>>()
+        val captions = mutableMapOf<Node, MutableSet<Node>>()
+        val actions = mutableSetOf<Node>()
         var editors = 0
         var editor = ""
         var count = 0
         code = "屏幕规格不符"
         val bounds = svc.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
         check(bounds.width() == 1200 && bounds.height() == 2670)
-        fun add(node: Node) {
+        fun button(node: Node): Node? {
             var n = node
             repeat(5) {
                 val r = box(n)
                 if (r.isEmpty || r.width() > 400 || r.height() > 350 ||
-                    n.windowId != window || n.packageName?.toString() != PrivateShare.WECHAT) return
+                    n.windowId != window || n.packageName?.toString() != PrivateShare.WECHAT) return null
                 if (n.isClickable && n.isEnabled && n.isVisibleToUser) {
                     if (page == Page.CHAT && r.top >= 90 && r.bottom <= 280 && r.left >= 850 ||
-                        page == Page.INFO && r.top >= 250 && r.bottom <= 780) targets.add(n)
-                    return
+                        page == Page.INFO && r.top >= 250 && r.bottom <= 780) return n
+                    return null
                 }
-                n = n.parent ?: return
+                n = n.parent ?: return null
             }
+            return null
         }
+        fun add(node: Node) { button(node)?.let { targets.add(it) } }
         fun visit(n: Node, depth: Int) {
             code = "控件树异常"
             check(++count <= 900 && depth <= 42 && n.windowId == window &&
@@ -206,9 +215,23 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 if (page == Page.CHAT) {
                     // Do not access bubble text, avatar labels, or editable contents.
                     if (n.isEditable && r.top > 300) { editors++; editor = r.flattenToString() }
+                    if (r.top >= 2280 && r.bottom <= 2670 && r.width() in 50..215 &&
+                        r.height() in 50..215 && !n.isEditable && n.isClickable &&
+                        (r.right <= 225 || r.left >= 795)) {
+                        val label = n.contentDescription?.toString()?.trim()
+                        val position = r.flattenToString()
+                        if (r.right <= 225 && label in setOf("切换到按住说话", "切换到语音", "切换到键盘",
+                                "切换到语音输入", "Switch to Hold to Talk", "Switch to keyboard")) modes.add(position)
+                        if (r.left >= 795 && label in setOf("表情", "表情按钮", "Emoji", "Stickers")) emoji.add(position)
+                        if (r.left >= 970 && label in setOf("更多功能", "更多", "More functions", "More")) more.add(position)
+                    }
                     if (r.left >= 900 && r.top >= 100 && r.bottom <= 260 &&
                         n.contentDescription?.toString() in setOf("更多信息", "聊天信息", "Chat info")) add(n)
                 } else if (r.top >= 90 && r.bottom <= 920 && !n.isEditable) {
+                    val card = if (r.top >= 260 && r.bottom <= 760) button(n) else null
+                    if (card != null && n.className?.toString()?.endsWith("ImageView") == true &&
+                        r.width() in 65..210 && kotlin.math.abs(r.width()-r.height()) <= 14)
+                        photos.getOrPut(card) { mutableSetOf() }.add(n)
                     for (raw in listOf(n.text, n.contentDescription)) {
                         val s = raw?.toString()?.trim() ?: continue
                         code = "疑似群聊"
@@ -216,6 +239,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                             !s.contains("Group Chat") && !s.startsWith("聊天信息(") && !s.startsWith("聊天信息（"))
                         if (r.bottom <= 280 && s in setOf("聊天信息","Chat Info")) title = true
                         if (r.top >= 260 && r.bottom <= 760) {
+                            if (card != null && s.isNotEmpty()) {
+                                if (s in setOf("+", "-", "＋", "Add", "Remove") ||
+                                    s.startsWith("添加") || s.startsWith("删除") || s.startsWith("邀请"))
+                                    actions.add(card)
+                                else if (n.className?.toString()?.endsWith("TextView") == true &&
+                                    n.text?.toString()?.trim() == s && !s.endsWith("头像"))
+                                    captions.getOrPut(card) { mutableSetOf() }.add(n)
+                            }
                             if (s == "头像" || s.equals("profile photo", true)) bare.add(n)
                             else if (s.endsWith("头像") || s.endsWith(" profile photo")) {
                                 labelled.add(n)
@@ -229,14 +260,27 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         }
         visit(root, 0)
         if (page == Page.INFO) {
+            val paired = photos.keys.intersect(captions.keys)
+            val card = paired.singleOrNull()
+            val single = activity.endsWith(".SingleChatInfoUI")
+            if (card != null && card !in actions && captions.size == 1 &&
+                bare.all { button(it) == card } &&
+                WalkControls.singleCard(single, title, labelled.size, bare.size, paired.size,
+                    photos.getValue(card).size, captions.getValue(card).size, 0)) {
+                val photo = box(photos.getValue(card).single())
+                val caption = box(captions.getValue(card).single())
+                if (caption.top >= photo.bottom - 8 && kotlin.math.abs(caption.centerX()-photo.centerX()) <= 50)
+                    return card
+            }
             infoBlock(title, labelled.size, bare.size, targets.size)?.let {
-                code = "$it · 标题${if (title) 1 else 0} 头像${labelled.size} 无名${bare.size} 卡片${targets.size}"
+                code = "$it · 标题${if (title) 1 else 0} 头像${labelled.size} 无名${bare.size} 卡片${targets.size} 图${photos.size} 名${captions.size} 配${paired.size} 单${if(single) 1 else 0}"
                 error("invalid info surface")
             }
         }
         if (page == Page.CHAT) {
-            code = "菜单${targets.size} 输入框$editors"
-            check(editors == 1)
+            code = "菜单${targets.size} 输入框$editors 模式${modes.size} 表情${emoji.size} 更多${more.size}"
+            check(WalkControls.composer(editors, modes.size, emoji.size, more.size))
+            if (editors == 0) editor = listOf(modes, emoji, more).joinToString("/") { it.single() }
             shape = box(targets.single()).flattenToString() + "/" + editor
         }
         return targets.single()

@@ -88,3 +88,15 @@ internal fun infoBlock(title: Boolean, labelled: Int, bare: Int, targets: Int): 
     targets != 1 -> "I6 多个可点击卡片"
     else -> null
 }
+
+/** Navigation hints only. Neither toolbar controls nor a card grant a send. */
+internal object WalkControls {
+    fun composer(editors: Int, modes: Int, emoji: Int, more: Int): Boolean =
+        editors in 0..1 && modes in 0..1 && emoji in 0..1 && more in 0..1 &&
+            (editors == 1 || modes == 1 && emoji == 1 && more == 1)
+
+    fun singleCard(singleInfo: Boolean, title: Boolean, labelled: Int, bare: Int,
+                   cards: Int, photos: Int, captions: Int, actions: Int): Boolean =
+        singleInfo && title && labelled == 0 && bare in 0..1 && cards == 1 &&
+            photos == 1 && captions == 1 && actions == 0
+}
