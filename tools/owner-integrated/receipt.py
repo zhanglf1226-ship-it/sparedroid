@@ -75,7 +75,7 @@ exec timeout 230 adb -s "$device" shell -T """ + shlex.quote(command)
             with (folder / ("attempt-" + key)).open("x") as log:
                 def verify(name, result, prior=None):
                     mid = result["mutation"]["requestId"]
-                    log.write(name + " " + mid + "\\n")
+                    log.write(name + " " + mid + "\n")
                     log.flush()
                     os.fsync(log.fileno())
                     lookup = cli("request-show", "--request", mid)
