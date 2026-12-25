@@ -206,9 +206,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             if (flow.stage == 1) 320L else 400L)
     }
 
+    private class MissingChild : Exception()
+
     private fun advance(flow: OwnerWalk, page: Page, e: AccessibilityEvent?) {
         activeStep = flow.stage
         pending = true
+        val scan = InfoScan()
         val expectedShape = shape
         val action = flow.observe(page, window, elapsedRealtime())
         if (action == Action.STOP) return end("窗口不连续")
@@ -216,7 +219,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             OwnerCapture.start(flow) {}
             OwnerCapture.event(svc, checkNotNull(e))
         }
-        handler.postDelayed({
+        fun inspect() {
             if (walk === flow) runCatching {
                 if (run?.valid(elapsedRealtime()) != true) return@runCatching end("通知已失效")
                 code = "窗口失焦"
@@ -230,7 +233,16 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     if (next != Action.BACK) return@runCatching end("主人不匹配")
                     matches++
                 }
-                val target = if (page == Page.PROFILE) null else locate(root, page)
+                val target = if (page == Page.PROFILE) null else try {
+                    locate(root, page)
+                } catch (gap: MissingChild) {
+                    if (action != Action.CONTACT || !scan.retry(true, root.windowId == window,
+                            elapsedRealtime() + 250 < deadline)) throw gap
+                    // Discard the entire partial tree. Recheck the focused root and
+                    // replay state on the main thread before a new read, never a click.
+                    handler.postDelayed({ inspect() }, 250)
+                    return@runCatching
+                }
                 code = "操作前窗口变化"
                 check(elapsedRealtime() < deadline)
                 if (page == Page.CHAT) check(shape == expectedShape)
@@ -255,7 +267,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 }
                 when (next) {
                     Action.MENU, Action.CONTACT -> {
-                        if (next == Action.CONTACT) check(locate(root(), page) == target)
+                        if (next == Action.CONTACT) {
+                            val fresh = locate(root(), page)
+                            code = "T7 两次卡片目标不同"
+                            check(fresh == target)
+                        }
+                        code = "T8 点击前目标失效"
+                        check(elapsedRealtime() < deadline && run?.valid(elapsedRealtime()) == true)
+                        root()
                         check(target != null && target.refresh() && target.windowId == window &&
                             target.packageName?.toString() == PrivateShare.WECHAT &&
                             target.isVisibleToUser && target.isEnabled && target.isClickable)
@@ -272,7 +291,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 }
                 pending = false
             }.onFailure { end(code) }
-        }, if (page == Page.PROFILE) 2300 else 1100)
+        }
+        handler.postDelayed({ inspect() }, if (page == Page.PROFILE) 2300 else 1100)
     }
 
     private fun root(): Node = checkNotNull(svc.rootInActiveWindow).also {
@@ -283,6 +303,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private fun box(n: Node) = Rect().also { n.getBoundsInScreen(it) }
 
     private fun locate(root: Node, page: Page): Node {
+        val limits = InfoScan()
         val targets = mutableSetOf<Node>()
         var title = false
         val labelled = mutableSetOf<Node>()
@@ -329,9 +350,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         }
         fun add(node: Node) { button(node)?.let { targets.add(it) } }
         fun visit(n: Node, depth: Int) {
-            code = "控件树异常"
-            check(++count <= 900 && depth <= 42 && n.windowId == window &&
-                n.packageName?.toString() == PrivateShare.WECHAT)
+            code = "T9 控件读取异常"
+            limits.fault(++count, depth, n.windowId == window,
+                n.packageName?.toString() == PrivateShare.WECHAT)?.let {
+                code = it
+                error("invalid node")
+            }
             val r = box(n)
             if (n.isVisibleToUser && !r.isEmpty) {
                 if (page == Page.CHAT) {
@@ -378,11 +402,16 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     }
                 }
             }
-            for (i in 0 until n.childCount) visit(checkNotNull(n.getChild(i)), depth + 1)
+            for (i in 0 until n.childCount) {
+                code = "T5 子控件缺失"
+                visit(n.getChild(i) ?: throw MissingChild(), depth + 1)
+            }
         }
         visit(root, 0)
         if (page == Page.INFO) {
+            code = "T6 未确认单聊信息页"
             check(activity.endsWith(".SingleChatInfoUI"))
+            code = "T9 卡片读取异常"
             if (collectName && title && captions.size == 1) {
                 val entry = captions.entries.single()
                 if (entry.key !in actions) captured = entry.value.singleOrNull()?.text?.toString()

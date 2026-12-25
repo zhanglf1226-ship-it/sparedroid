@@ -122,3 +122,21 @@ internal object WalkControls {
 internal fun splitPhoto(single: Boolean, title: Boolean, sharedCell: Boolean,
                         action: Boolean, dx: Int, gap: Int): Boolean =
     single && title && sharedCell && !action && dx in -50..50 && gap in -8..70
+
+/** Only a transient gap during the first inspection can be rescanned. */
+internal class InfoScan {
+    private var retried = false
+    fun retry(missing: Boolean, sameWindow: Boolean, beforeDeadline: Boolean): Boolean {
+        if (retried) return false
+        retried = true
+        return missing && sameWindow && beforeDeadline
+    }
+
+    fun fault(count: Int, depth: Int, sameWindow: Boolean, wechat: Boolean): String? = when {
+        !sameWindow -> "T1 控件窗口改变"
+        !wechat -> "T2 控件来源不符"
+        count > 900 -> "T3 节点超限"
+        depth > 42 -> "T4 层级超限"
+        else -> null
+    }
+}
