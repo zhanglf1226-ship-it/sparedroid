@@ -16,6 +16,9 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private val handler = Handler(Looper.getMainLooper())
     private var walk: OwnerWalk? = null
     private var result = "未启动"
+    private var clicks = 0
+    private var matches = 0
+    private var returns = 0
     private var pending = false
     private var activeStep = 1
     private var window = -1
@@ -32,6 +35,9 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     fun arm() {
         if (running || OwnerCapture.active) return
         val flow = OwnerWalk(elapsedRealtime())
+        clicks = 0
+        matches = 0
+        returns = 0
         walk = flow
         deadline = elapsedRealtime() + 45000
         hint = null
@@ -58,7 +64,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
 
     private fun end(message: String) {
         val flow = walk ?: return
-        result = "第${if (pending) activeStep else flow.stage.coerceAtMost(9)}步 · $message"
+        result = "第${if (pending) activeStep else flow.stage.coerceAtMost(9)}步 · $message\n头像点击$clicks · ID一致$matches · 返回聊天窗$returns"
         handler.removeCallbacksAndMessages(null)
         OwnerCapture.clear(flow)
         flow.stop()
@@ -142,12 +148,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     next = flow.verified(seen, elapsedRealtime(), OwnerRecord(svc)::matches)
                     OwnerCapture.clear(flow)
                     if (next != Action.BACK) return@runCatching end("主人不匹配")
+                    matches++
                 }
                 val target = if (page == Page.PROFILE) null else locate(root, page)
                 code = "操作前窗口变化"
                 check(elapsedRealtime() < deadline)
                 if (page == Page.CHAT) check(shape == expectedShape)
                 root()
+                if (page == Page.CHAT && activeStep in setOf(5, 9)) returns++
                 when (next) {
                     Action.MENU, Action.CONTACT -> {
                         if (next == Action.CONTACT) check(locate(root(), page) == target)
@@ -156,6 +164,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                             target.isVisibleToUser && target.isEnabled && target.isClickable)
                         code = "无法打开"
                         check(target.performAction(Node.ACTION_CLICK))
+                        if (next == Action.CONTACT) clicks++
                     }
                     Action.BACK -> check(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                     Action.FINISHED -> end("两轮一致，已返回。未发送")
