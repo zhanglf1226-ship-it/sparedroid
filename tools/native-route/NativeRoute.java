@@ -9,7 +9,7 @@ import java.io.DataInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-/** Bounded ADB observation of WeChat toolbar only. No app input, capture, or notification access. */
+/** Default observation is read-only. Explicit profile mode can navigate without sending. */
 public class NativeRoute {
     static final String WX="com.tencent.mm";
 
@@ -122,7 +122,8 @@ public class NativeRoute {
                     info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                         | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
                     ui.setServiceInfo(info);
-                    measure(ui,pin,seconds);
+                    if(args.length==2 && "profile".equals(args[1])) ProfileCheck.run(ui,pin);
+                    else measure(ui,pin,seconds);
                 } finally {
                     api.getMethod("disconnect").invoke(ui);
                     out("disconnected",1);
