@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OwnerLaunchTest {
+    @Test fun hintLifetime() {
+        assertTrue(freshHint(1,600000,3,3))
+        assertFalse(freshHint(1,600001,3,3))
+        assertFalse(freshHint(2,1,3,3))
+        assertFalse(freshHint(1,2,3,4))
+        assertFalse(freshHint(1,2,-1,-1))
+    }
     private val launch = OwnerLaunch()
     @Test fun acceptsOnlyOnce() {
         assertNull(launch.claim(10, "Alice", "Alice", null, true, true))

@@ -14,12 +14,13 @@ internal class Config(@Suppress("UNUSED_PARAMETER") context: Context) { val dump
 class BotAccessibilityService : AccessibilityService(), OwnerTrial, NoticeTrial {
     private fun now() = android.os.SystemClock.elapsedRealtime()
     private var prepared = false
-    private var prefilter: String? = null
+    private val record by lazy { OwnerRecord(applicationContext) }
     private var candidate: String? = null
     private var infoWindow = -1
     private var generation = 0
     private var status = "未开始"
     override fun prepare() {
+        record.clearHint()
         prepared = true
         candidate = null
         infoWindow = -1
@@ -27,10 +28,10 @@ class BotAccessibilityService : AccessibilityService(), OwnerTrial, NoticeTrial 
     }
 
     override fun bound(match: Boolean): String {
-        prefilter = if (match && prepared) candidate else null
+        val saved = match && prepared && candidate?.let(record::storeHint) == true
         prepared = false
         candidate = null
-        return if (prefilter == null) "未取得单聊卡片名称，请重新本机核对。" else "标题预筛已就绪。"
+        return if (!saved) "未取得单聊卡片名称，请重新本机核对。" else "标题预筛已就绪。"
     }
 
     private fun bindingEvent(event: AccessibilityEvent) {
@@ -56,8 +57,8 @@ class BotAccessibilityService : AccessibilityService(), OwnerTrial, NoticeTrial 
     }
 
     override fun listen(): Boolean {
-        if (prefilter == null || !NoticeProbe.connected || driver.running || OwnerCapture.active) {
-            status = if (prefilter == null) "请先本机核对并采集单聊卡片" else "通知服务未就绪"
+        if (!record.hintValid() || !NoticeProbe.connected || driver.running || OwnerCapture.active) {
+            status = if (!record.hintValid()) "请先本机核对并采集单聊卡片" else "通知服务未就绪"
             return false
         }
         cancel()
@@ -75,7 +76,7 @@ class BotAccessibilityService : AccessibilityService(), OwnerTrial, NoticeTrial 
         val root = rootInActiveWindow
         val foreground = root != null && root.packageName?.toString() == packageName &&
             root.window?.isActive == true && root.window?.isFocused == true
-        val issue = launch.claim(now(), prefilter, title, other, foreground, intent.isActivity)
+        val issue = launch.claim(now(), title?.takeIf { record.hintValid(it) }, title, other, foreground, intent.isActivity)
         if (issue != null) return run.stop(issue)
         // Use only this callback's own activity token. No cache, fill-in intent or retry.
         runCatching { intent.send() }.onFailure { return run.stop("微信打开入口失效") }

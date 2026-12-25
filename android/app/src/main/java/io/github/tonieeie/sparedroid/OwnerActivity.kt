@@ -45,10 +45,11 @@ class OwnerActivity : Activity() {
         if (runCatching { !record.empty() }.getOrDefault(false)) {
             val service: Any? = BotAccessibilityService.instance
             if (service is NoticeTrial) button("等待新通知并自动核对") {
-                if (service.listen()) {
-                    listening = service
-                    noticePanel(service)
-                } else reset(service.report())
+                val live = BotAccessibilityService.instance as? NoticeTrial
+                if (live != null && live.listen()) {
+                    listening = live
+                    noticePanel(live)
+                } else reset(live?.report() ?: "无障碍服务未就绪")
             } else if (service is OwnerTrial) button("自动核对两轮（不发送）") {
                 trial = service
                 display("请立即切回微信，手动打开主人私聊。只在两轮结束或停止后返回这里查看结果。")

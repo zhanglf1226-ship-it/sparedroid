@@ -23,3 +23,6 @@ internal class OwnerLaunch {
         return destination == window
     }
 }
+
+internal fun freshHint(created: Long, now: Long, boot: Int, currentBoot: Int) =
+    boot >= 0 && boot == currentBoot && created >= 0 && now >= created && now - created < 600000L
