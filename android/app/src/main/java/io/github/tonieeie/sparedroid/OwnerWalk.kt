@@ -61,7 +61,17 @@ internal class ChatSurface {
     private var first = -1L
     private var window = -1
     private var anchor = ""
-    fun reset() { first = -1L; window = -1; anchor = "" }
+    private var eventClass = ""
+    var detail = "等待首帧"
+        private set
+    fun reset() { first = -1L; window = -1; anchor = ""; eventClass = "" }
+
+    fun event(id: Int, chatClass: String?) {
+        if (id >= 0 && id == window && !chatClass.isNullOrBlank() && eventClass == chatClass) return
+        reset()
+        eventClass = chatClass.orEmpty()
+        detail = "窗口事件打断"
+    }
 
     fun observe(id: Int, shape: String?, eventWindow: Int?, now: Long): Boolean {
         if (id < 0 || now < 0 || shape.isNullOrEmpty() || eventWindow != null && eventWindow != id) {
@@ -69,6 +79,13 @@ internal class ChatSurface {
             return false
         }
         if (id != window || shape != anchor || now - first !in 0L..1800L) {
+            detail = when {
+                first < 0 -> "仅收到首帧"
+                id != window -> "窗口切换"
+                shape != anchor -> "控件位置变化"
+                else -> "采样间隔过长"
+            }
+            if (window >= 0 && id != window) eventClass = ""
             first = now
             window = id
             anchor = shape

@@ -19,6 +19,21 @@ class ChatSurfaceTest {
         assertFalse(surface.observe(2, "a", 2, 200))
         assertTrue(surface.observe(2, "a", 2, 500))
     }
+    @Test fun repeatOfRecognizedChatClassKeepsFreshSample() {
+        surface.event(5, "chat")
+        assertFalse(surface.observe(5, "a", 5, 10))
+        surface.event(5, "chat")
+        assertTrue(surface.observe(5, "a", 5, 340))
+    }
+    @Test fun interruptionStillRequiresNewSamples() {
+        for ((id, page) in listOf(5 to null, 5 to "other", 6 to "chat", -1 to "chat")) {
+            surface.reset()
+            surface.event(5, "chat")
+            assertFalse(surface.observe(5, "a", 5, 10))
+            surface.event(id, page)
+            assertFalse(surface.observe(5, "a", 5, 340))
+        }
+    }
     @Test fun missingEventButStableStructure() {
         assertFalse(surface.observe(1, "a", null, 100))
         assertTrue(surface.observe(1, "a", null, 600))

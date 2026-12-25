@@ -123,7 +123,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (!pending && flow.expected == Page.CHAT) {
             if (page == Page.INFO || page == Page.PROFILE) return end("非聊天页")
             if (page == Page.CHAT && e.windowId >= 0) hint = e.windowId
-            surface.reset()
+            surface.event(e.windowId, name.takeIf { page == Page.CHAT })
+            if (surface.detail == "窗口事件打断") diagnostic = surface.detail
             return
         }
         if (pending && page == Page.CHAT && window == e.windowId && activity == "structure") return
@@ -163,13 +164,14 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     hint = null
                     surface.reset()
                     advance(flow, Page.CHAT, null)
-                }
+                } else if (hint == null || hint == id) diagnostic = surface.detail
             }.onFailure {
                 diagnostic = code
                 surface.reset()
             }
         }
-        if (walk === flow) handler.postDelayed({ poll(flow) }, 400)
+        if (walk === flow) handler.postDelayed({ poll(flow) },
+            if (flow.stage == 1) 320L else 400L)
     }
 
     private fun advance(flow: OwnerWalk, page: Page, e: AccessibilityEvent?) {
