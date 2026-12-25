@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatSurfaceTest {
+    @Test fun requireUniqueInfoCard() {
+        assertNull(infoBlock(true, 1, 0, 1))
+        assertNotNull(infoBlock(false, 1, 0, 1))
+        assertNotNull(infoBlock(true, 1, 1, 1))
+        assertNotNull(infoBlock(true, 0, 0, 1))
+        assertNotNull(infoBlock(true, 2, 0, 1))
+        assertNotNull(infoBlock(true, 1, 0, 0))
+        assertNotNull(infoBlock(true, 1, 0, 2))
+    }
     private val surface = ChatSurface()
     @Test fun needsTwoStableFramesEvenWithEvent() {
         assertFalse(surface.observe(2, "a", 2, 100))

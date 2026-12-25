@@ -17,6 +17,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var walk: OwnerWalk? = null
     private var result = "未启动"
     private var pending = false
+    private var activeStep = 1
     private var window = -1
     private var activity = ""
     private var code = ""
@@ -57,7 +58,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
 
     private fun end(message: String) {
         val flow = walk ?: return
-        result = "第${flow.stage.coerceAtMost(9)}步 · $message"
+        result = "第${if (pending) activeStep else flow.stage.coerceAtMost(9)}步 · $message"
         handler.removeCallbacksAndMessages(null)
         OwnerCapture.clear(flow)
         flow.stop()
@@ -121,6 +122,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     }
 
     private fun advance(flow: OwnerWalk, page: Page, e: AccessibilityEvent?) {
+        activeStep = flow.stage
         pending = true
         val expectedShape = shape
         val action = flow.observe(page, window, elapsedRealtime())
@@ -146,7 +148,6 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 check(elapsedRealtime() < deadline)
                 if (page == Page.CHAT) check(shape == expectedShape)
                 root()
-                pending = false
                 when (next) {
                     Action.MENU, Action.CONTACT -> {
                         check(target != null && target.refresh() && target.windowId == window &&
@@ -159,6 +160,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     Action.FINISHED -> end("两轮一致，已返回。未发送")
                     else -> end("已拒绝")
                 }
+                pending = false
             }.onFailure { end(code) }
         }, if (page == Page.PROFILE) 2300 else 1100)
     }
@@ -173,6 +175,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private fun locate(root: Node, page: Page): Node {
         val targets = mutableSetOf<Node>()
         var title = false
+        val labelled = mutableSetOf<Node>()
+        val bare = mutableSetOf<Node>()
         var editors = 0
         var editor = ""
         var count = 0
@@ -211,16 +215,25 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                         check(!s.contains("群聊") && !s.contains("群成员") && !s.contains("群公告") &&
                             !s.contains("Group Chat") && !s.startsWith("聊天信息(") && !s.startsWith("聊天信息（"))
                         if (r.bottom <= 280 && s in setOf("聊天信息","Chat Info")) title = true
-                        if (r.top >= 260 && r.bottom <= 760 && s.length > 2 &&
-                            (s.endsWith("头像") || s.endsWith(" profile photo"))) add(n)
+                        if (r.top >= 260 && r.bottom <= 760) {
+                            if (s == "头像" || s.equals("profile photo", true)) bare.add(n)
+                            else if (s.endsWith("头像") || s.endsWith(" profile photo")) {
+                                labelled.add(n)
+                                add(n)
+                            }
+                        }
                     }
                 }
             }
             for (i in 0 until n.childCount) visit(checkNotNull(n.getChild(i)), depth + 1)
         }
         visit(root, 0)
-        code = if (page == Page.CHAT) "菜单或输入框不唯一" else "信息页标题或头像不唯一"
-        if (page == Page.INFO) check(title)
+        if (page == Page.INFO) {
+            infoBlock(title, labelled.size, bare.size, targets.size)?.let {
+                code = "$it · 标题${if (title) 1 else 0} 头像${labelled.size} 无名${bare.size} 卡片${targets.size}"
+                error("invalid info surface")
+            }
+        }
         if (page == Page.CHAT) {
             code = "菜单${targets.size} 输入框$editors"
             check(editors == 1)

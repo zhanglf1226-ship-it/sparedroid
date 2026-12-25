@@ -77,3 +77,14 @@ internal class ChatSurface {
         return now - first >= 300
     }
 }
+
+/** No names or account data in diagnostics. A bare avatar is not an identified card. */
+internal fun infoBlock(title: Boolean, labelled: Int, bare: Int, targets: Int): String? = when {
+    !title -> "I1 缺少聊天信息标题"
+    bare != 0 -> "I2 存在无名称头像"
+    labelled == 0 -> "I3 未识别头像标签"
+    labelled != 1 -> "I4 多个头像标签"
+    targets == 0 -> "I5 头像无合规点击区域"
+    targets != 1 -> "I6 多个可点击卡片"
+    else -> null
+}
