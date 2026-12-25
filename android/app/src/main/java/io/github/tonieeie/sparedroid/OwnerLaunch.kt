@@ -17,11 +17,17 @@ internal class OwnerLaunch {
         return null
     }
 
-    fun arrived(now: Long, window: Int): Boolean {
-        if (start < 0 || now - start !in 0L..6000L || window < 0) return false
-        if (destination < 0) destination = window
-        return destination == window
+    // One monotonic budget starting before the PendingIntent call. A changed
+    // destination must remain distinguishable even when a scan also ran late.
+    fun failure(now: Long, window: Int? = null): String? {
+        if (start < 0 || now < start) return "L1 入口计时无效"
+        if (window != null && window < 0) return "L2 缺少窗口编号"
+        if (window != null && destination >= 0 && destination != window) return "L3 聊天窗口改变"
+        if (now - start > 6000L) return "L4 入口已耗时${now - start}毫秒"
+        if (window != null && destination < 0) destination = window
+        return null
     }
+
 }
 
 internal fun freshHint(created: Long, now: Long, boot: Int, currentBoot: Int) =

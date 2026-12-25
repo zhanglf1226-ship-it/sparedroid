@@ -15,15 +15,24 @@ class OwnerLaunchTest {
     @Test fun acceptsOnlyOnce() {
         assertNull(launch.claim(10, "Alice", "Alice", null, true, true))
         assertNotNull(launch.claim(11, "Alice", "Alice", null, true, true))
-        assertTrue(launch.arrived(500, 4))
-        assertFalse(launch.arrived(600, 5))
-        assertFalse(launch.arrived(6011, 4))
+        assertNull(launch.failure(500, 4))
+        assertTrue(launch.failure(600, 5)!!.startsWith("L3"))
+        assertTrue(launch.failure(6011, 4)!!.startsWith("L4"))
+    }
+    @Test fun scanCrossingDeadlineAndWindowChange() {
+        assertNull(launch.claim(100, "A", "A", null, true, true))
+        assertTrue(launch.failure(99)!!.startsWith("L1"))
+        assertTrue(launch.failure(150, -1)!!.startsWith("L2"))
+        assertNull(launch.failure(6100))
+        assertNull(launch.failure(6100, 3))
+        assertTrue(launch.failure(6101, 3)!!.startsWith("L4"))
+        assertTrue(launch.failure(6101, 4)!!.startsWith("L3"))
     }
     @Test fun conflictingHintsClosed() {
         for (hint in listOf(null, "", "ALICE", "Alice 2")) {
             val l = OwnerLaunch()
             assertNotNull(l.claim(0, "Alice", hint, null, true, true))
-            assertFalse(l.arrived(1, 2))
+            assertNotNull(l.failure(1, 2))
         }
         assertNotNull(launch.claim(1, "Alice", "Alice", "Other", true, true))
     }
@@ -31,6 +40,6 @@ class OwnerLaunchTest {
         assertNotNull(OwnerLaunch().claim(0, null, null, null, true, true))
         assertNotNull(OwnerLaunch().claim(0, "A", "A", null, false, true))
         assertNotNull(OwnerLaunch().claim(0, "A", "A", null, true, false))
-        assertFalse(OwnerLaunch().arrived(1, 1))
+        assertNotNull(OwnerLaunch().failure(1, 1))
     }
 }

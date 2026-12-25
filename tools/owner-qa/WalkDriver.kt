@@ -138,8 +138,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         if (walk !== flow) return
         if (run?.valid(elapsedRealtime()) != true) return end("通知已失效")
         if (elapsedRealtime() >= deadline) return end(diagnostic)
-        if (flow.stage == 1 && elapsedRealtime() > deadline - 39000)
-            return end("入口后未能及时核对 · $diagnostic")
+        val scanStart = elapsedRealtime()
+        if (flow.stage == 1) svc.launch.failure(scanStart)?.let {
+            return end("$it · 扫描前 · $diagnostic")
+        }
         if (waitingReply) {
             if (runCatching { root() }.isFailure) return end("等待期间窗口变化")
             handler.postDelayed({ poll(flow) }, 400)
@@ -156,8 +158,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                     active.window?.isActive == true && active.window?.isFocused == true)
                 window = id
                 locate(active, Page.CHAT)
-                if (flow.stage == 1 && !svc.launch.arrived(elapsedRealtime(), id))
-                    return end("入口超时或目标变化")
+                val scanEnd = elapsedRealtime()
+                if (flow.stage == 1) svc.launch.failure(scanEnd, id)?.let {
+                    return end("$it · 本次扫描${scanEnd - scanStart}毫秒")
+                }
                 diagnostic = if (hint != null && hint != id) "事件窗口冲突" else "结构尚未稳定"
                 if (surface.observe(id, shape, hint, elapsedRealtime())) {
                     activity = "structure"
