@@ -1,6 +1,8 @@
 package io.github.tonieeie.sparedroid
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityOptions
+import android.os.Build
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -79,7 +81,25 @@ class BotAccessibilityService : AccessibilityService(), OwnerTrial, NoticeTrial 
         val issue = launch.claim(now(), title?.takeIf { record.hintValid(it) }, title, other, foreground, intent.isActivity)
         if (issue != null) return run.stop(issue)
         // Use only this callback's own activity token. No cache, fill-in intent or retry.
-        runCatching { intent.send() }.onFailure { return run.stop("微信打开入口失效") }
+        // The offline build uses API 34 stubs. Resolve the public Android 16
+        // visible-only constant on device; never substitute a broader mode.
+        if (Build.VERSION.SDK_INT < 36) return run.stop("系统不支持仅前台打开")
+        val options = runCatching {
+            val visible = ActivityOptions::class.java
+                .getField("MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE").getInt(null)
+            ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(visible).toBundle()
+        }.getOrElse { return run.stop("仅前台启动选项不可用") }
+        val live = rootInActiveWindow
+        if (live == null || live.windowId != root?.windowId || live.packageName?.toString() != packageName ||
+            live.window?.isActive != true || live.window?.isFocused != true || !run.ready(now()))
+            return run.stop("启动前窗口或通知变化")
+        try {
+            intent.send(this, 0, null, null, null, null, options)
+        } catch (_: android.app.PendingIntent.CanceledException) {
+            return run.stop("微信打开入口失效")
+        } catch (_: SecurityException) {
+            return run.stop("系统拒绝打开入口")
+        }
         status = "已调用本条通知入口"
         driver.arm()
     }
