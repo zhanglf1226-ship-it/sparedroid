@@ -114,7 +114,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             result += "\n" + it.reason
             if (NoticeProbe.replay === it) NoticeProbe.replay = null
         }
-        result += "\n" + frames.summary() + "\n" + schedule.timing()
+        result += "\n" + frames.summary() + "\n" + schedule.timing() + "\n" + frames.transitions()
         svc.finished(result)
         run = null
         handler.removeCallbacksAndMessages(null)
@@ -130,7 +130,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         val name = e.className?.toString().orEmpty()
         if (e.packageName?.toString() != PrivateShare.WECHAT) return end("应用改变")
         sawWechat = true
-        if (flow.stage == 1) wake(true)
+        if (flow.stage == 1) {
+            frames.windowEvent(svc.launch.elapsed(elapsedRealtime()))
+            wake(true)
+        }
         if (OwnerIdentity.sameSurface(window, activity, e.windowId, name, true)) return
         val page = if (!name.startsWith("com.tencent.mm.")) null else when (name.substringAfterLast('.')) {
             "ChattingUI", "ChattingUIFragment", "ChattingUI\$a" -> Page.CHAT
@@ -155,7 +158,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private fun foreground(): Node {
         val primary = svc.rootInActiveWindow
         val wx = primary?.let { it.packageName?.toString() == PrivateShare.WECHAT }
-        if (walk?.stage == 1) frames.primary(wx)
+        if (walk?.stage == 1) {
+            frames.primary(wx)
+            if (wx == false) frames.nonWechatRoot(
+                primary.packageName?.toString() == svc.packageName,
+                primary.packageName?.toString() == "io.github.tonieeie.sparedroid")
+        }
         if (primary != null && wx == true) return primary
         // A contradictory primary is a veto. Only inspect an alternative if
         // there is no current root, or a known stale root has already lost focus.

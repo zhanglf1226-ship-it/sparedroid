@@ -37,6 +37,22 @@ internal fun freshHint(created: Long, now: Long, boot: Int, currentBoot: Int) =
 
 /** No title, node text, package names or window IDs in diagnostic output. */
 internal class LaunchFrames {
+    private var wxEvents = 0
+    private var firstEvent = -1L
+    private var qa = 0
+    private var original = 0
+
+    fun windowEvent(elapsed: Long) {
+        if (elapsed < 0) return
+        if (wxEvents++ == 0) firstEvent = elapsed
+    }
+
+    fun nonWechatRoot(isTrial: Boolean, isOriginal: Boolean) {
+        if (isTrial) qa++ else if (isOriginal) original++
+    }
+
+    fun transitions() = "微信事件$wxEvents 首次事件${firstEvent.takeIf { it >= 0 } ?: "-"}毫秒 验收页$qa 原机器人$original"
+
     private var samples = 0
     private var missing = 0
     private var other = 0

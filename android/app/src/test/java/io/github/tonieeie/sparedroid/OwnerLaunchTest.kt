@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OwnerLaunchTest {
+    @Test fun eventsDoNotProveForegroundOrIdentity() {
+        val frames = LaunchFrames()
+        frames.windowEvent(90)
+        frames.windowEvent(140)
+        repeat(29) {
+            frames.primary(false)
+            frames.nonWechatRoot(it < 10, it >= 10)
+        }
+        assertEquals("微信事件2 首次事件90毫秒 验收页10 原机器人19", frames.transitions())
+        assertEquals("采样29 空根0 非微信29 备用0 聚焦0 聊天结构0", frames.summary())
+    }
     @Test fun windowFallbackIsStrict() {
         val frames = LaunchFrames()
         frames.primary(null)
