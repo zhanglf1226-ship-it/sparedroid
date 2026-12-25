@@ -64,12 +64,13 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun markDisconnected() {
+        OwnerCapture.clear()
         if (instance === this) instance = null
         Status.accessibilityConnected = false
         Status.error("无障碍服务被关闭")
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() = OwnerCapture.clear()
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         // 系统回调里抛出的异常会让整个 App 崩掉，有的手机会顺手把崩过的无障碍服务关掉。
@@ -81,6 +82,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun onEvent(e: AccessibilityEvent) {
+        if (OwnerCapture.active) {
+            runCatching { OwnerCapture.event(this, e) }.onFailure { OwnerCapture.clear() }
+            return
+        }
         if (e.packageName?.toString() !in cfg.apps) return
         Status.lastWeComEventAt = System.currentTimeMillis()
 
@@ -97,6 +102,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     fun enqueueDump(reason: String, activity: String? = null) {
+        if (OwnerCapture.active) return
         val root = appRoot() ?: return
         val payload = JSONObject().apply {
             put("reason", reason)

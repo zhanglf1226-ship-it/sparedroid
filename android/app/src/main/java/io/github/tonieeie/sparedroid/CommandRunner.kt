@@ -104,6 +104,10 @@ object CommandRunner {
         val svc = BotAccessibilityService.instance
 
         try {
+            if (OwnerCapture.active) {
+                result.put("ok", false).put("error", "local_identity_check")
+                return
+            }
             // 过期指令不执行：手机离线两小时后补发一句"收到"，比不发更糟。
             val expiresAt = args.optLong("expires_at", 0L)
             if (expiresAt > 0 && System.currentTimeMillis() > expiresAt) {
