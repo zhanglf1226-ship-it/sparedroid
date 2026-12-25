@@ -11,7 +11,7 @@ from pathlib import Path
 from receipt import CLI, PHONE, require
 
 APP = "io.github.tonieeie.sparedroid.ownerqa21"
-MODEL = "gpt-6.1-sol"
+MODEL = "gpt-6.2-sol"
 RUN = "run_72d992810cd5"
 SSH = ["ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6", "meeting-worker-office-wsl"]
 DEVICE = """set -eo pipefail
@@ -53,6 +53,7 @@ def accepted(start, lookup):
     require(re.fullmatch("task_[0-9a-f]{12}", data["taskId"]))
     require(re.fullmatch("ctx_[0-9a-f]{12}", data["dispatchId"]))
     require(data["launch"]["effective"]["agent"] == "codex")
+    require(data["launch"]["effective"]["model"] == MODEL)
     return data["taskId"], data["dispatchId"], mid
 
 
@@ -70,7 +71,23 @@ def validated_answer(key, task, dispatch, worker, tasks):
     require((p["dispatchId"], p["taskId"], p["runId"]) == (dispatch, task, RUN))
     require(p["provider"]["id"] == "codex" and p["provider"]["model"] == MODEL)
     require(p["outcome"] == "succeeded" and p["evidence"]["durable"] is True)
-    match = re.fullmatch(r"QA21 ([a-f0-9]{32})\. Answer ([0-9]+)\. Done\.", row["result"])
+    return report_answer(key, row, d)
+
+
+def report_answer(key, row, dispatch):
+    def unique(pairs):
+        data = dict(pairs)
+        require(len(data) == len(pairs))
+        return data
+    require(isinstance(row["result"], str))
+    report = json.loads(row["result"], object_pairs_hook=unique)
+    require(isinstance(report, dict) and report.get("provenance") == "worker_report")
+    require(report["outcome"] == "succeeded" and report["subject"] == "QA21")
+    require(report["reportedBy"] == report["completedBy"] == dispatch["assigneeHandle"])
+    require(report["filesModified"] == [] and report["reportPath"] is None)
+    require(re.fullmatch("msg_[0-9a-f]{12}", report["messageId"]))
+    require(row["completed_at"] == dispatch["completedAt"])
+    match = re.fullmatch(r"QA21 ([a-f0-9]{32})\. Answer ([0-9]+)\. Done\.", report["body"])
     require(match and match[1] == key and match[2] == str(37 * 23 + 19))
     return match[2]
 
