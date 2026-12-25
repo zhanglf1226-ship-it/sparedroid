@@ -205,6 +205,19 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             }
             return null
         }
+        fun cells(node: Node): Set<Node> {
+            val result = mutableSetOf<Node>()
+            var n = node
+            repeat(6) {
+                val r = box(n)
+                if (r.isEmpty || r.width() > 400 || r.height() > 350 ||
+                    r.top < 250 || r.bottom > 780 || n.windowId != window ||
+                    !n.isVisibleToUser || n.packageName?.toString() != PrivateShare.WECHAT) return result
+                result.add(n)
+                n = n.parent ?: return result
+            }
+            return result
+        }
         fun add(node: Node) { button(node)?.let { targets.add(it) } }
         fun visit(n: Node, depth: Int) {
             code = "控件树异常"
@@ -272,8 +285,26 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 if (caption.top >= photo.bottom - 8 && kotlin.math.abs(caption.centerX()-photo.centerX()) <= 50)
                     return card
             }
+            var shared = 0
+            val captionButton = captions.keys.singleOrNull()
+            if (single && title && labelled.isEmpty() && bare.isEmpty() && paired.isEmpty() &&
+                captionButton != null && captions.getValue(captionButton).size == 1) {
+                val caption = box(captions.getValue(captionButton).single())
+                val parents = cells(captionButton)
+                val candidates = photos.filter { (target, images) ->
+                    val image = images.singleOrNull() ?: return@filter false
+                    val photo = box(image)
+                    val common = parents.intersect(cells(target))
+                    val same = common.any { box(it).contains(photo) && box(it).contains(caption) }
+                    if (same) shared++
+                    val action = actions.any { a -> cells(a).any { it in common } }
+                    splitPhoto(single, title, same, action, caption.centerX() - photo.centerX(),
+                        caption.top - photo.bottom)
+                }
+                if (shared == 1 && candidates.size == 1) return candidates.keys.single()
+            }
             infoBlock(title, labelled.size, bare.size, targets.size)?.let {
-                code = "$it · 标题${if (title) 1 else 0} 头像${labelled.size} 无名${bare.size} 卡片${targets.size} 图${photos.size} 名${captions.size} 配${paired.size} 单${if(single) 1 else 0}"
+                code = "$it · 标题${if (title) 1 else 0} 头像${labelled.size} 无名${bare.size} 卡片${targets.size} 图${photos.size} 名${captions.size} 配${paired.size} 同格$shared 单${if(single) 1 else 0}"
                 error("invalid info surface")
             }
         }

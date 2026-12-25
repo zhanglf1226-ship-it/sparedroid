@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WalkControlsTest {
+    @Test fun splitCardNeedsACommonCellAndAlignment() {
+        assertTrue(splitPhoto(true,true,true,false,0,10))
+        assertFalse(splitPhoto(false,true,true,false,0,10))
+        assertFalse(splitPhoto(true,false,true,false,0,10))
+        assertFalse(splitPhoto(true,true,false,false,0,10))
+        assertFalse(splitPhoto(true,true,true,true,0,10))
+        assertFalse(splitPhoto(true,true,true,false,220,10))
+        assertFalse(splitPhoto(true,true,true,false,0,-45))
+        assertFalse(splitPhoto(true,true,true,false,0,180))
+    }
     @Test fun stableComposerAlternatives() {
         assertTrue(WalkControls.composer(1,0,0,0))
         assertTrue(WalkControls.composer(0,1,1,1))

@@ -100,3 +100,8 @@ internal object WalkControls {
         singleInfo && title && labelled == 0 && bare in 0..1 && cards == 1 &&
             photos == 1 && captions == 1 && actions == 0
 }
+
+/** Two separate click targets can share one compact contact cell. Never pick by order. */
+internal fun splitPhoto(single: Boolean, title: Boolean, sharedCell: Boolean,
+                        action: Boolean, dx: Int, gap: Int): Boolean =
+    single && title && sharedCell && !action && dx in -50..50 && gap in -8..70
