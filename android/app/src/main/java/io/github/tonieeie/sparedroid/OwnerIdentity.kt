@@ -2,6 +2,16 @@ package io.github.tonieeie.sparedroid
 
 /** All times use elapsedRealtime. Never serialize observations or expose a data-class toString. */
 internal object OwnerIdentity {
+    // Repeated events from views in a single activity are not activity changes.
+    // Never merge samples from different windows, packages or activity classes.
+    fun sameSurface(window: Int, previous: String, current: Int, page: String, wechat: Boolean): Boolean {
+        if (!wechat || window < 0 || current != window) return false
+        return page == previous || page in setOf("android.widget.FrameLayout",
+            "android.widget.LinearLayout", "android.widget.RelativeLayout",
+            "android.view.View", "android.view.ViewGroup", "android.widget.TextView",
+            "android.widget.ListView", "android.widget.ScrollView")
+    }
+
     private val value = Regex("[A-Za-z][A-Za-z0-9_-]{5,31}")
     private val label = Regex("""(?i)(微信号|微信ID|WeChat ID|ID)\s*[:：]?""")
     private val prefix = Regex("""(?i)(微信号|微信ID|WeChat ID|ID)\s*[:：].*""")

@@ -17,6 +17,9 @@ internal object OwnerCapture {
     var reason = "请重新开始"
         private set
     private var profileWindow = -1
+    private var profilePage = ""
+    private var revision = 0L
+    private var sampled = false
     private var reading = false
     private var candidate: OwnerIdentity.Observation? = null
     private val profiles = setOf("ContactInfoUI", "ContactProfileUI", "ContactInfoNewUI")
@@ -35,6 +38,9 @@ internal object OwnerCapture {
         if (owner != null && ticket !== owner) return
         ticket = null
         profileWindow = -1
+        profilePage = ""
+        sampled = false
+        revision++
         reading = false
         candidate = null
         active = false
@@ -52,10 +58,21 @@ internal object OwnerCapture {
         val page = e.className?.toString().orEmpty()
         val profile = e.packageName?.toString() == PrivateShare.WECHAT &&
             page.startsWith("com.tencent.mm.") && page.substringAfterLast('.') in profiles
-        if (reading && profile && e.windowId == profileWindow) return
-        if (reading || (candidate != null && profile)) {
-            reason = "B1 窗口发生切换"
-            return clear()
+        if (reading || candidate != null) {
+            val same = OwnerIdentity.sameSurface(profileWindow, profilePage, e.windowId, page,
+                e.packageName?.toString() == PrivateShare.WECHAT)
+            if (same) return
+            if (candidate != null && !profile) return
+            if (sampled || candidate != null) {
+                reason = if (profile) "B11 资料窗口变更" else "B12 读取中窗口改变"
+                return clear()
+            }
+            // Some activity transitions emit multiple events before a usable
+            // window exists. Cancel the unsampled callback, never carry reads over.
+            revision++
+            reading = false
+            reason = "B13 等待新的资料页事件"
+            if (!profile) return
         }
         if (!profile && candidate == null && e.packageName?.toString() == PrivateShare.WECHAT)
             reason = "A2 未识别微信联系人资料页"
@@ -64,9 +81,12 @@ internal object OwnerCapture {
         reason = "B2 资料页停留时间不足"
         val window = e.windowId
         profileWindow = window
+        profilePage = page
+        val attempt = ++revision
         val reader = OwnerIdentity.Observation.Reader(window)
         fun sample() {
-            if (ticket !== key) return
+            if (ticket !== key || attempt != revision) return
+            sampled = true
             runCatching {
                 check(SystemClock.elapsedRealtime() < deadline && !Config(service).dumpMode)
                 reason = "B3 无活动窗口"
@@ -111,8 +131,8 @@ internal object OwnerCapture {
                     reading = false
                     handler.postDelayed({ clear(key) }, 30000)
                 }
-            }.onFailure { clear() }
+            }.onFailure { clear(key) }
         }
-        handler.postDelayed({ sample() }, 600)
+        handler.postDelayed({ sample() }, 950)
     }
 }

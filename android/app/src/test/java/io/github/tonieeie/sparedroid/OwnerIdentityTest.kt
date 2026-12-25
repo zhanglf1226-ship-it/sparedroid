@@ -17,6 +17,20 @@ class OwnerIdentityTest {
         return checkNotNull(reader.sample(2, id, start + 700))
     }
 
+    @Test fun onlySameWechatSurfaceCanRepeat() {
+        val profile = "com.tencent.mm.plugin.profile.ui.ContactInfoUI"
+        fun same(page: String, window: Int = 5, wx: Boolean = true) =
+            OwnerIdentity.sameSurface(5, profile, window, page, wx)
+        assertTrue(same(profile))
+        assertTrue(same("android.widget.FrameLayout"))
+        assertFalse(same("android.widget.FrameLayout", 6))
+        assertFalse(same(profile, -1))
+        assertFalse(same(profile, wx = false))
+        assertFalse(same("com.tencent.mm.ui.chatting.ChattingUI"))
+        assertFalse(same("android.app.Dialog"))
+        assertFalse(same(""))
+    }
+
     @Test fun nativeRows() {
         val label = Field("微信号", 1, 20, 50)
         val id = Field(owner, 25, 40, 50)
