@@ -13,6 +13,8 @@ import io.github.tonieeie.sparedroid.OwnerWalk.Page
 
 /** Local, explicitly armed QA only. No input, send, gesture or notification APIs. */
 internal class WalkDriver(private val svc: BotAccessibilityService) {
+    private var run: OwnerReplay? = null
+    private var waitingReply = false
     private val handler = Handler(Looper.getMainLooper())
     private var walk: OwnerWalk? = null
     private var result = "未启动"
@@ -34,6 +36,13 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
 
     fun arm() {
         if (running || OwnerCapture.active) return
+        val replay = NoticeProbe.replay
+        if (replay == null || !replay.begin(elapsedRealtime())) {
+            result = "通知已失效，拒绝启动"
+            return
+        }
+        run = replay
+        waitingReply = false
         val flow = OwnerWalk(elapsedRealtime())
         clicks = 0
         matches = 0
@@ -65,6 +74,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private fun end(message: String) {
         val flow = walk ?: return
         result = "第${if (pending) activeStep else flow.stage.coerceAtMost(9)}步 · $message\n头像点击$clicks · ID一致$matches · 返回聊天窗$returns"
+        run?.let {
+            if (it.valid(elapsedRealtime())) it.stop("核对未完成")
+            result += "\n" + it.reason
+            if (NoticeProbe.replay === it) NoticeProbe.replay = null
+        }
+        run = null
         handler.removeCallbacksAndMessages(null)
         OwnerCapture.clear(flow)
         flow.stop()
@@ -100,7 +115,13 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
 
     private fun poll(flow: OwnerWalk) {
         if (walk !== flow) return
+        if (run?.valid(elapsedRealtime()) != true) return end("通知已失效")
         if (elapsedRealtime() >= deadline) return end(diagnostic)
+        if (waitingReply) {
+            if (runCatching { root() }.isFailure) return end("等待期间窗口变化")
+            handler.postDelayed({ poll(flow) }, 400)
+            return
+        }
         if (!pending && flow.expected == Page.CHAT) {
             code = "未发现活动微信窗口"
             runCatching {
@@ -139,6 +160,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         }
         handler.postDelayed({
             if (walk === flow) runCatching {
+                if (run?.valid(elapsedRealtime()) != true) return@runCatching end("通知已失效")
                 code = "窗口失焦"
                 val root = root()
                 var next = action
@@ -156,6 +178,23 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 if (page == Page.CHAT) check(shape == expectedShape)
                 root()
                 if (page == Page.CHAT && activeStep in setOf(5, 9)) returns++
+                if (activeStep == 5) {
+                    val replay = checkNotNull(run)
+                    val ticket = checkNotNull(replay.issue(elapsedRealtime()))
+                    waitingReply = true
+                    handler.postDelayed({
+                        if (walk === flow) runCatching {
+                            check(replay.returned(ticket, elapsedRealtime()))
+                            check(locate(root(), Page.CHAT) == target && shape == expectedShape)
+                            check(target != null && target.refresh() && target.windowId == window &&
+                                target.isEnabled && target.isVisibleToUser && target.isClickable)
+                            check(target.performAction(Node.ACTION_CLICK))
+                            waitingReply = false
+                            pending = false
+                        }.onFailure { end("模拟返回时目标或回执变化") }
+                    }, 2000)
+                    return@runCatching
+                }
                 when (next) {
                     Action.MENU, Action.CONTACT -> {
                         if (next == Action.CONTACT) check(locate(root(), page) == target)
@@ -167,7 +206,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                         if (next == Action.CONTACT) clicks++
                     }
                     Action.BACK -> check(svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                    Action.FINISHED -> end("两轮一致，已返回。未发送")
+                    Action.FINISHED -> {
+                        check(run?.complete(elapsedRealtime()) == true)
+                        end("两轮一致，已返回。未发送")
+                    }
                     else -> end("已拒绝")
                 }
                 pending = false

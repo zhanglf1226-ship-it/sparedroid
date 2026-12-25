@@ -33,10 +33,30 @@ class OwnerActivity : Activity() {
         startButton()
     }
 
+    private var listening: NoticeTrial? = null
+    private fun noticePanel(service: NoticeTrial) {
+        if (listening !== service || isDestroyed || isFinishing) return
+        display(service.report() + "\n等原机器人处理完，确认微信停在主人私聊，再点核对并切回微信。")
+        if (service.ready() && service is OwnerTrial) button("已确认主人私聊，模拟异步核对") {
+            listening = null
+            trial = service
+            display("立即切回主人聊天页，保持 30 秒后返回。")
+            service.arm()
+            button("停止") { reset(service.finishTrial()); trial = null }
+        }
+        button("刷新状态") { noticePanel(service) }
+        button("结束监听") { service.cancel(); listening = null; reset("已结束") }
+    }
+
     private fun startButton() {
         if (runCatching { !record.empty() }.getOrDefault(false)) {
             val service: Any? = BotAccessibilityService.instance
-            if (service is OwnerTrial) button("自动核对两轮（不发送）") {
+            if (service is NoticeTrial) button("等待一条微信通知") {
+                if (service.listen()) {
+                    listening = service
+                    noticePanel(service)
+                } else reset("通知服务未就绪")
+            } else if (service is OwnerTrial) button("自动核对两轮（不发送）") {
                 trial = service
                 display("请立即切回微信，手动打开主人私聊。只在两轮结束或停止后返回这里查看结果。")
                 service.arm()
@@ -57,6 +77,7 @@ class OwnerActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        listening?.let { noticePanel(it); return }
         trial?.let {
             trial = null
             reset(it.finishTrial())
@@ -94,6 +115,7 @@ class OwnerActivity : Activity() {
 
     override fun onDestroy() {
         if (waiting || showing) OwnerCapture.clear(session)
+        listening?.cancel()
         trial?.finishTrial()
         super.onDestroy()
     }
