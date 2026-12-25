@@ -8,6 +8,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ScrollView
 
 /** Not exported. No extras, clipboard, editable fields, saved view state or network. */
 class OwnerActivity : Activity() {
@@ -26,7 +27,7 @@ class OwnerActivity : Activity() {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-        setContentView(column)
+        setContentView(ScrollView(this).apply { addView(column) })
         display("仅核对身份，不发送。点击开始后，在微信打开唯一主人的联系人资料页，停留两秒，再从最近任务返回。请在 90 秒内完成，读取后 30 秒内核对。")
         startButton()
     }
@@ -92,6 +93,7 @@ class OwnerActivity : Activity() {
 
     private fun display(message: String) {
         column.removeAllViews()
+        (column.parent as? ScrollView)?.scrollTo(0, 0)
         column.addView(TextView(this).apply { text = message; textSize = 19f; isSaveEnabled = false })
     }
 

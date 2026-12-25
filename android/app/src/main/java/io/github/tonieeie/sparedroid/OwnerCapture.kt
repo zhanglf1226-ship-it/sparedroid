@@ -91,8 +91,12 @@ internal object OwnerCapture {
                 check(SystemClock.elapsedRealtime() < deadline && !Config(service).dumpMode)
                 reason = "B3 无活动窗口"
                 val root = checkNotNull(service.rootInActiveWindow)
-                reason = "B4 活动窗口与事件不符"
-                check(window >= 0 && root.refresh() && root.windowId == window)
+                reason = "B41 资料页事件缺少窗口编号"
+                check(window >= 0)
+                reason = "B42 无法刷新活动窗口"
+                check(root.refresh())
+                reason = "B43 活动窗口与资料页事件不符"
+                check(root.windowId == window)
                 reason = "B5 窗口未聚焦"
                 check(root.window?.isActive == true &&
                     root.window?.isFocused == true)
