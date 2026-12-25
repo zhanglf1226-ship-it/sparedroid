@@ -55,3 +55,25 @@ internal interface OwnerTrial {
     fun arm()
     fun finishTrial(): String
 }
+
+/** Structural evidence is valid only across consecutive scans of the same surface. */
+internal class ChatSurface {
+    private var first = -1L
+    private var window = -1
+    private var anchor = ""
+    fun reset() { first = -1L; window = -1; anchor = "" }
+
+    fun observe(id: Int, shape: String?, eventWindow: Int?, now: Long): Boolean {
+        if (id < 0 || now < 0 || shape.isNullOrEmpty() || eventWindow != null && eventWindow != id) {
+            reset()
+            return false
+        }
+        if (id != window || shape != anchor || now - first !in 0L..1800L) {
+            first = now
+            window = id
+            anchor = shape
+            return false
+        }
+        return now - first >= 300
+    }
+}

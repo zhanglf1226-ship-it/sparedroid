@@ -20,12 +20,23 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
     private var window = -1
     private var activity = ""
     private var code = ""
+    private val surface = ChatSurface()
+    private var hint: Int? = null
+    private var deadline = 0L
+    private var diagnostic = ""
+    private var shape = ""
     private var sawWechat = false
     val running get() = walk != null
 
     fun arm() {
         if (running || OwnerCapture.active) return
-        walk = OwnerWalk(elapsedRealtime())
+        val flow = OwnerWalk(elapsedRealtime())
+        walk = flow
+        deadline = elapsedRealtime() + 45000
+        hint = null
+        surface.reset()
+        diagnostic = "未发现活动微信窗口"
+        handler.postDelayed({ poll(flow) }, 400)
         pending = false
         window = -1
         activity = ""
@@ -33,8 +44,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         sawWechat = false
         handler.postDelayed({
             end(when {
-                !sawWechat -> "N1 未收到微信窗口事件"
-                walk?.stage == 1 -> "N2 未识别独立聊天窗口"
+                flow.expected == Page.CHAT -> diagnostic + if (sawWechat) "（有事件）" else "（无事件）"
                 else -> "N3 等待下一页面超时"
             })
         }, 45000)
@@ -68,16 +78,56 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             "ContactInfoUI", "ContactProfileUI", "ContactInfoNewUI" -> Page.PROFILE
             else -> null
         }
-        if (page == null && flow.stage == 1 && !pending) return
+        if (!pending && flow.expected == Page.CHAT) {
+            if (page == Page.INFO || page == Page.PROFILE) return end("非聊天页")
+            if (page == Page.CHAT && e.windowId >= 0) hint = e.windowId
+            surface.reset()
+            return
+        }
+        if (pending && page == Page.CHAT && window == e.windowId && activity == "structure") return
         if (pending || page == null || page != flow.expected || e.windowId < 0) return end("页面变化")
         activity = name
         window = e.windowId
+        advance(flow, page, e)
+    }
+
+    private fun poll(flow: OwnerWalk) {
+        if (walk !== flow) return
+        if (elapsedRealtime() >= deadline) return end(diagnostic)
+        if (!pending && flow.expected == Page.CHAT) {
+            code = "未发现活动微信窗口"
+            runCatching {
+                val active = checkNotNull(svc.rootInActiveWindow)
+                check(active.packageName?.toString() == PrivateShare.WECHAT)
+                code = "微信窗口未聚焦"
+                val id = active.windowId
+                check(id >= 0 && active.refresh() && active.windowId == id &&
+                    active.window?.isActive == true && active.window?.isFocused == true)
+                window = id
+                locate(active, Page.CHAT)
+                diagnostic = if (hint != null && hint != id) "事件窗口冲突" else "结构尚未稳定"
+                if (surface.observe(id, shape, hint, elapsedRealtime())) {
+                    activity = "structure"
+                    hint = null
+                    surface.reset()
+                    advance(flow, Page.CHAT, null)
+                }
+            }.onFailure {
+                diagnostic = code
+                surface.reset()
+            }
+        }
+        if (walk === flow) handler.postDelayed({ poll(flow) }, 400)
+    }
+
+    private fun advance(flow: OwnerWalk, page: Page, e: AccessibilityEvent?) {
         pending = true
+        val expectedShape = shape
         val action = flow.observe(page, window, elapsedRealtime())
         if (action == Action.STOP) return end("窗口不连续")
         if (action == Action.CHECK) {
             OwnerCapture.start(flow) {}
-            OwnerCapture.event(svc, e)
+            OwnerCapture.event(svc, checkNotNull(e))
         }
         handler.postDelayed({
             if (walk === flow) runCatching {
@@ -93,6 +143,8 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
                 }
                 val target = if (page == Page.PROFILE) null else locate(root, page)
                 code = "操作前窗口变化"
+                check(elapsedRealtime() < deadline)
+                if (page == Page.CHAT) check(shape == expectedShape)
                 root()
                 pending = false
                 when (next) {
@@ -122,6 +174,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         val targets = mutableSetOf<Node>()
         var title = false
         var editors = 0
+        var editor = ""
         var count = 0
         code = "屏幕规格不符"
         val bounds = svc.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
@@ -148,7 +201,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
             if (n.isVisibleToUser && !r.isEmpty) {
                 if (page == Page.CHAT) {
                     // Do not access bubble text, avatar labels, or editable contents.
-                    if (n.isEditable && r.top > 300) editors++
+                    if (n.isEditable && r.top > 300) { editors++; editor = r.flattenToString() }
                     if (r.left >= 900 && r.top >= 100 && r.bottom <= 260 &&
                         n.contentDescription?.toString() in setOf("更多信息", "聊天信息", "Chat info")) add(n)
                 } else if (r.top >= 90 && r.bottom <= 920 && !n.isEditable) {
@@ -167,7 +220,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService) {
         }
         visit(root, 0)
         code = if (page == Page.CHAT) "菜单或输入框不唯一" else "信息页标题或头像不唯一"
-        check(if (page == Page.CHAT) editors == 1 else title)
+        if (page == Page.INFO) check(title)
+        if (page == Page.CHAT) {
+            code = "菜单${targets.size} 输入框$editors"
+            check(editors == 1)
+            shape = box(targets.single()).flattenToString() + "/" + editor
+        }
         return targets.single()
     }
 }
