@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.tonieeie.sparedroid.ownerqa20" android:versionCode="20" android:versionName="20">
+    package="io.github.tonieeie.sparedroid.ownerqa21" android:versionCode="21" android:versionName="21">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34"/>
-    <application android:debuggable="true" android:name="io.github.tonieeie.sparedroid.LocalOnly" android:allowBackup="false" android:label="主人回执核对 20" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+    <application android:debuggable="true" android:name="io.github.tonieeie.sparedroid.LocalOnly" android:allowBackup="false" android:label="主人回执核对 21" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="io.github.tonieeie.sparedroid.OwnerActivity" android:exported="false"/>
         <activity-alias android:name=".Launcher" android:targetActivity="io.github.tonieeie.sparedroid.OwnerActivity" android:exported="true">
             <intent-filter>

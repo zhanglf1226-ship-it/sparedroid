@@ -5,13 +5,14 @@ import android.content.Context
 
 /** Isolated package. No provisioning, uploader thread, or background commands. */
 class LocalOnly : Application(), TrialReceipt {
+    override val agentCheck = true
     private var challenge: ReceiptChallenge? = null
     private val request get() = java.io.File(cacheDir, "check-request")
     private val response get() = java.io.File(cacheDir, "check-response")
 
     override fun beginCheck() {
         clearCheck()
-        val current = ReceiptChallenge()
+        val current = ReceiptChallenge(agent = true)
         challenge = current
         val tmp = java.io.File(cacheDir, "check-tmp")
         tmp.writeText(current.nonce + "\n")
@@ -40,7 +41,7 @@ class LocalOnly : Application(), TrialReceipt {
     }
 }
 
-object BuildConfig { const val VERSION_NAME = "20-local" }
+object BuildConfig { const val VERSION_NAME = "21-local" }
 object Uploader {
     fun start(@Suppress("UNUSED_PARAMETER") ctx: Context) = Unit
     fun wake() = Unit

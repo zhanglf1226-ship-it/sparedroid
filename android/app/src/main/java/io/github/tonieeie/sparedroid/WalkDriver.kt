@@ -77,12 +77,13 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
         }
         run = replay
         waitingReply = false
-        val flow = OwnerWalk(elapsedRealtime())
+        val budget = if (external?.agentCheck == true) 115000L else 45000L
+        val flow = OwnerWalk(elapsedRealtime(), budget)
         clicks = 0
         matches = 0
         returns = 0
         walk = flow
-        deadline = elapsedRealtime() + 45000
+        deadline = elapsedRealtime() + budget
         hint = null
         surface.reset()
         diagnostic = "未发现活动微信窗口"
@@ -99,7 +100,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                 flow.expected == Page.CHAT -> diagnostic + if (sawWechat) "（有事件）" else "（无事件）"
                 else -> "N3 等待下一页面超时"
             })
-        }, 45000)
+        }, budget)
     }
 
     fun finishTrial(): String {
@@ -294,11 +295,11 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                         if (walk === flow) runCatching receipt@{
                             check(owner.permitted() && replay.valid(elapsedRealtime()))
                             if (transport != null && !transport.readCheck()) {
-                                check(elapsedRealtime() - started < 12000L)
+                                check(elapsedRealtime() - started < (if (transport.agentCheck) 90000L else 12000L))
                                 handler.postDelayed({ pollReceipt() }, 150)
                                 return@receipt
                             }
-                            check(replay.returned(ticket, elapsedRealtime(), transport != null))
+                            check(replay.returned(ticket, elapsedRealtime(), transport != null, transport?.agentCheck == true))
                             check(locate(root(), Page.CHAT) == target && shape == expectedShape)
                             check(elapsedRealtime() < deadline && replay.valid(elapsedRealtime()))
                             root()

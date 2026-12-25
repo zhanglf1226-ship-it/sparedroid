@@ -1,7 +1,7 @@
 package io.github.tonieeie.sparedroid
 
 /** A one-shot local observation. Neither completion nor a window number is a send permit. */
-internal class OwnerWalk(private val start: Long) {
+internal class OwnerWalk(private val start: Long, private val timeout: Long = 45000L) {
     enum class Page { CHAT, INFO, PROFILE }
     enum class Action { MENU, CONTACT, CHECK, BACK, FINISHED, STOP }
     private val pages = listOf(Page.CHAT, Page.INFO, Page.PROFILE, Page.INFO,
@@ -20,7 +20,7 @@ internal class OwnerWalk(private val start: Long) {
     fun stop(): Action { closed = true; return Action.STOP }
 
     fun observe(page: Page, window: Int, now: Long): Action {
-        if (closed || checking || now < last || now - start > 45000 || window < 0 ||
+        if (closed || checking || now < last || now - start > timeout || window < 0 ||
             expected != page) return stop()
         when (page) {
             Page.CHAT -> {
@@ -42,7 +42,7 @@ internal class OwnerWalk(private val start: Long) {
 
     fun verified(observation: OwnerIdentity.Observation?, now: Long, match: (String) -> Boolean): Action {
         if (closed || !checking || observation == null || observation.start < last ||
-            now - start > 45000 || now - observation.end !in 0L..1500L ||
+            now - start > timeout || now - observation.end !in 0L..1500L ||
             !runCatching { match(observation.id) }.getOrDefault(false)) return stop()
         last = now
         checking = false

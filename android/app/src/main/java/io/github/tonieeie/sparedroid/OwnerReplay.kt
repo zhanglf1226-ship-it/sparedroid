@@ -11,6 +11,7 @@ internal class OwnerReplay(private val start: Long) {
     private var ticket: Any? = null
     private var issued = -1L
     private var external = false
+    private var agentCheck = false
     private var closed = false
     var reason = "等待一条微信新通知"
         private set
@@ -60,13 +61,14 @@ internal class OwnerReplay(private val start: Long) {
         return Any().also { ticket = it }
     }
 
-    fun returned(id: Any, now: Long, real: Boolean = false): Boolean {
-        val window = if (real) 0L..12000L else 1000L..5000L
+    fun returned(id: Any, now: Long, real: Boolean = false, agent: Boolean = false): Boolean {
+        val window = if (agent && real) 0L..90000L else if (real) 0L..12000L else 1000L..5000L
         if (!valid(now) || phase != 2 || ticket !== id || now - issued !in window) {
             stop("回执过期、重复或错配")
             return false
         }
         ticket = null
+        agentCheck = agent && real
         external = real
         phase = 3
         return true
@@ -74,7 +76,7 @@ internal class OwnerReplay(private val start: Long) {
 
     fun complete(now: Long): Boolean {
         val ok = valid(now) && phase == 3
-        val source = if (external) "Orca 验收任务" else "模拟"
+        val source = if (agentCheck) "Codex 答案正确，真实任务" else if (external) "Orca 验收任务" else "模拟"
         stop(if (ok) "${source}回执一次 · $provenance · 禁止发送" else "无有效回执")
         return ok
     }
