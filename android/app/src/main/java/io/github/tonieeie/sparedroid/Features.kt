@@ -17,6 +17,7 @@ object Features {
         Feature("files", "发文件", "经「分享 → 选会话」发文件", true),
         Feature("images", "发图片", "经「分享 → 选会话」发图片", true),
         Feature("read", "读屏", "读出受控应用屏幕上的文字", true),
+        Feature("media_context", "读取聊天图片/文档", "被触发时按需读取最近的图片或文档作为问答上下文", true),
         Feature("control", "操作应用", "打开应用、点击、输入、滚动、长按、滑动、点通知按钮", true),
         Feature("screenshot", "截图", "把受控应用的画面截图传给服务器（Android 11+）。画面里可能有隐私，默认关闭", false),
         Feature("wake_screen", "自动亮屏", "动界面前点亮屏幕，做完让它自己熄灭", true),
@@ -31,6 +32,7 @@ object Features {
         "quick_reply" -> "quick_reply"
         "share_file" -> if (FileShareProvider.mimeOf(args.optString("filename")).startsWith("image/")) "images" else "files"
         "snapshot", "dump" -> "read"
+        "capture_media" -> "media_context"
         else -> null
     }
 

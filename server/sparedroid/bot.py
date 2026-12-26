@@ -73,6 +73,7 @@ class Bot:
         self.lock = threading.RLock()
         self._alert = alert or self._webhook_alert
         self._sent: dict[str, deque] = {}
+        self._recent_media_at: dict[str, float] = {}
 
     # ------------------------------------------------------------------ alerts
 
@@ -191,6 +192,8 @@ class Bot:
         # The phone only knows the bot name it was configured with, and some notifications lack the
         # "[有人@我]" marker. Check again with the server's name: either side recognising it counts.
         texts = [p.get(k) or "" for k in ("text", "big_text", "ticker")]
+        if chat and any(("[图片]" in t or "[文件]" in t) for t in texts):
+            self._recent_media_at[chat] = time.monotonic()
         at_bot = bool(self.cfg.bot_name) and any(f"@{self.cfg.bot_name}" in t for t in texts)
         if not (p.get("mentioned") or at_bot):
             if chat and self.cfg.works_in(chat):
@@ -206,12 +209,25 @@ class Bot:
             return
         sender, content = split_notification(p.get("text") or p.get("ticker") or "")
         log.info("%s mentioned the bot in %r; reading the chat", sender, chat)
-        self.store.enqueue("snapshot", {"chat": chat, "app": app}, ttl_s=READ_TTL_S,
+        snap_args: dict = {"chat": chat, "app": app}
+        if self.cfg.capture_media and "media_context" in self.cfg.features:
+            recent_media = (time.monotonic() - self._recent_media_at.get(chat, -9999.0)) <= 120.0
+            lowered = content.casefold()
+            hinted = any(
+                kw in lowered
+                for kw in ("图", "截图", "照片", "图片", "这张", "上面", "看下", "看看", "ocr", "表格")
+            )
+            if recent_media or hinted:
+                snap_args["capture_images"] = True
+                snap_args["max_images"] = self.cfg.max_media_per_turn
+        self.store.enqueue("snapshot", snap_args, ttl_s=READ_TTL_S,
                            context={"purpose": "read", "sender": sender, "content": content, "app": app})
 
     def _on_result(self, p: dict) -> None:
         ok = bool(p.get("ok"))
-        brief = {k: v for k, v in p.items() if k not in ("screen", "screen_on_error", "dump")}
+        brief = {k: v for k, v in p.items() if k not in ("screen", "screen_on_error", "dump", "media_items")}
+        if isinstance(p.get("media_items"), list):
+            brief["media_count"] = len(p["media_items"])
         # Keep what was read (bounded) so `sparedroid mcp` and the CLI can return it to a caller.
         nodes = (p.get("screen") or p.get("screen_on_error") or {}).get("nodes") or []
         brief["texts"] = [n["text"][:400] for n in nodes if n.get("text")][:250]
@@ -232,22 +248,44 @@ class Bot:
                 screenshot=brief.get("screenshot", "")))
             return
         if ok and cmd["type"] == "snapshot":
-            self._on_snapshot(cmd["args"]["chat"], p.get("screen") or {}, cmd["context"])
+            self._on_snapshot(
+                cmd["args"]["chat"],
+                p.get("screen") or {},
+                cmd["context"],
+                media_items=p.get("media_items") if isinstance(p.get("media_items"), list) else (),
+            )
         elif not ok:
             if p.get("screen_on_error"):
                 self._save_dump("error_screen", p["screen_on_error"])
             self._alert_command(cmd, f"{p.get('error')}: {p.get('message')}")
 
-    def _on_snapshot(self, chat: str, screen: dict, ctx: dict) -> None:
+    def _on_snapshot(
+        self,
+        chat: str,
+        screen: dict,
+        ctx: dict,
+        media_items: list[dict] | tuple[dict, ...] = (),
+    ) -> None:
         texts = [n.get("text") for n in screen.get("nodes") or [] if n.get("text")]
         text = find_trigger_message(texts, ctx.get("content", ""))
         if text is None:
-            log.warning("could not find %s's message on screen in %r; not replying", ctx.get("sender"), chat)
-            return
+            if ctx.get("content") in ("[图片]", "[文件]") and media_items:
+                text = str(ctx["content"])
+            else:
+                log.warning("could not find %s's message on screen in %r; not replying", ctx.get("sender"), chat)
+                return
         mention_first, body = strip_leading_mentions(text, self.cfg.bot_name)
         mid = self.store.add_message(chat=chat, sender=ctx.get("sender", ""), text=text, quote_key=norm(text))
-        msg = Message(id=mid, chat=chat, sender=ctx.get("sender", ""), text=text,
-                      body=body, mention_first=mention_first, app=ctx.get("app", WECOM))
+        msg = Message(
+            id=mid,
+            chat=chat,
+            sender=ctx.get("sender", ""),
+            text=text,
+            body=body,
+            mention_first=mention_first,
+            app=ctx.get("app", WECOM),
+            media_items=tuple(item for item in media_items if isinstance(item, dict)),
+        )
         try:
             out = self.handler(msg, self)
         except Exception as exc:  # noqa: BLE001

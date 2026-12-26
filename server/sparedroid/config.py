@@ -84,6 +84,10 @@ class Config:
     global_per_minute: int = 20
     """Reply rate limits. Bursty bot behaviour is what gets accounts flagged."""
 
+    capture_media: bool = False
+    max_media_per_turn: int = 2
+    """On-demand chat image/document capture when triggered."""
+
     @classmethod
     def from_env(cls, env_file: Path | None = Path(".env")) -> "Config":
         if env_file:
@@ -108,6 +112,19 @@ class Config:
             mention_sender=e("SPAREDROID_MENTION_SENDER", "true").lower() not in ("0", "false", "no"),
             per_chat_per_minute=_int("SPAREDROID_PER_CHAT_PER_MINUTE", 6),
             global_per_minute=_int("SPAREDROID_GLOBAL_PER_MINUTE", 20),
+            capture_media=(
+                e("SPAREDROID_CAPTURE_MEDIA", "") or e("BRIDGE_MEDIA_CONTEXT_ENABLED", "")
+            ).strip().lower() in ("1", "true", "yes", "on"),
+            max_media_per_turn=max(
+                1,
+                min(
+                    3,
+                    _int(
+                        "SPAREDROID_MAX_MEDIA_PER_TURN",
+                        _int("BRIDGE_MAX_MEDIA_PER_TURN", 2),
+                    ),
+                ),
+            ),
         )
 
     def works_in(self, chat: str) -> bool:

@@ -36,6 +36,9 @@ class Message:
     app: str = "com.tencent.wework"
     """Android package the message came from."""
 
+    media_items: tuple[dict, ...] = ()
+    """Optional on-demand captured images/documents attached to this message turn."""
+
 
 @dataclass(frozen=True)
 class Notification:

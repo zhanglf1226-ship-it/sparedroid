@@ -315,3 +315,43 @@ def test_chat_app_defaults_to_the_allow_listed_one(make_bot):
     bot, _ = make_bot()
     bot.send("从没来过通知的群", "hi")
     assert bot.commands()[0]["args"]["app"] == "com.tencent.wework"
+
+
+def test_capture_media_passes_media_items_and_strips_base64_from_command_brief(make_bot):
+    seen = []
+    bot, _ = make_bot(
+        handler=lambda m, b: seen.append(m),
+        apps=(WECHAT,),
+        capture_media=True,
+        max_media_per_turn=2,
+    )
+    # 1. Recent [图片] notice in group followed by @mybot mention asks phone to capture images.
+    bot.handle_events([
+        ev("notification", {"package": WECHAT, "chat": CHAT, "mentioned": False, "can_reply": True,
+                            "text": "Alice: [图片]"}),
+        ev("notification", {"package": WECHAT, "chat": CHAT, "mentioned": True, "can_reply": True,
+                            "text": "Alice: @mybot 看一下这个"}),
+    ])
+    [snap] = bot.commands()
+    assert snap["args"]["capture_images"] is True
+    assert snap["args"]["max_images"] == 2
+    sample_media = [{"kind": "image", "ext": "jpg", "filename": "chat_img_1.jpg", "data_b64": "AAAA"}]
+    report(bot, snap, screen=screen(f"@mybot{NBSP}看一下这个"), media_items=sample_media)
+    assert len(seen) == 1
+    assert seen[0].media_items == tuple(sample_media)
+    stored = bot.store.command(snap["id"])["result"]
+    assert "AAAA" not in stored and '"media_count": 1' in stored
+
+    # 2. Pure [图片] DM snapshot triggers handler when media_items are returned.
+    seen.clear()
+    bot.store.enqueue(
+        "snapshot",
+        {"chat": "Felix", "app": WECHAT, "capture_images": True},
+        ttl_s=120,
+        context={"purpose": "read", "sender": "Felix", "content": "[图片]", "app": WECHAT},
+    )
+    [dm_snap] = bot.commands()
+    report(bot, dm_snap, screen={"nodes": [{"text": "Felix"}]}, media_items=sample_media)
+    assert len(seen) == 1
+    assert seen[0].body == "[图片]"
+    assert seen[0].media_items == tuple(sample_media)

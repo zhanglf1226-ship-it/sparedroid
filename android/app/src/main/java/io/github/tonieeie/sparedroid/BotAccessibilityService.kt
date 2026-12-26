@@ -746,6 +746,140 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 按需抓取当前已核验聊天窗口内最近可见的图片气泡（最多 3 张）。
+     * - 仅在 Android 11+ 上运行；若当前屏幕无图片气泡，零点击直接返回空数组。
+     * - 每次点击气泡前与返回后均复核 windowId 与标题/会话类型，防止切窗误采。
+     */
+    fun captureChatImages(
+        expectedChat: String,
+        expectedGroup: Boolean?,
+        expectedWindowId: Int,
+        maxImages: Int = 2,
+    ): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        if (Build.VERSION.SDK_INT < 30) return out
+        val root = appRoots().firstOrNull {
+            it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+        } ?: return out
+
+        val m = resources.displayMetrics
+        var headerBottom = (m.heightPixels * 0.13).toInt()
+        var composerTop = (m.heightPixels * 0.88).toInt()
+        val rect = Rect()
+        findEditable(root)?.let { ed ->
+            ed.getBoundsInScreen(rect)
+            if (rect.top > headerBottom) composerTop = rect.top
+        }
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser) return@walk
+            val desc = n.contentDescription?.toString()?.trim()
+            if (desc == "更多信息" || desc == "Chat info") {
+                n.getBoundsInScreen(rect)
+                if (rect.bottom > 0 && rect.bottom < m.heightPixels * 0.25) {
+                    headerBottom = maxOf(headerBottom, rect.bottom)
+                }
+            }
+        }
+
+        val candidates = mutableListOf<MediaBubble.Candidate>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            n.getBoundsInScreen(rect)
+            if (MediaBubble.isImageBubble(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.right,
+                    bottom = rect.bottom,
+                    className = n.className?.toString(),
+                    contentDescription = n.contentDescription?.toString(),
+                    clickable = n.isClickable,
+                    screenWidth = m.widthPixels,
+                    headerBottom = headerBottom,
+                    composerTop = composerTop,
+                )
+            ) {
+                candidates.add(
+                    MediaBubble.Candidate(
+                        left = rect.left,
+                        top = rect.top,
+                        right = rect.right,
+                        bottom = rect.bottom,
+                        kind = MediaBubble.Kind.IMAGE,
+                        label = n.contentDescription?.toString()?.trim().orEmpty().ifEmpty { "图片" },
+                    )
+                )
+            }
+        }
+
+        val selected = MediaBubble.selectRecent(candidates, maxImages.coerceIn(1, 3))
+        if (selected.isEmpty()) return out
+
+        var lastShotAt = 0L
+        for ((idx, cand) in selected.withIndex()) {
+            val verifiedRoot = appRoots().firstOrNull {
+                it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+            } ?: break
+            if (verifiedRoot.packageName?.toString() !in cfg.apps) break
+
+            val cx = (cand.left + cand.right) / 2
+            val cy = (cand.top + cand.bottom) / 2
+            if (runCatching { tapAt(cx, cy) }.isFailure) continue
+            humanPause(750, 1_100)
+
+            val now = System.currentTimeMillis()
+            val waitMore = 1_150L - (now - lastShotAt)
+            if (lastShotAt > 0L && waitMore > 0L) Thread.sleep(waitMore)
+
+            val shot = runCatching { screenshot(maxWidth = 1080, quality = 80) }.getOrNull()
+            lastShotAt = System.currentTimeMillis()
+
+            if (shot != null) {
+                val b64 = shot.optString("data")
+                if (b64.isNotEmpty()) {
+                    val rawBytes = runCatching {
+                        android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    }.getOrNull()
+                    if (rawBytes != null && rawBytes.isNotEmpty()) {
+                        val sha = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(rawBytes).joinToString("") { "%02x".format(it) }
+                        out.put(
+                            JSONObject().apply {
+                                put("kind", "image")
+                                put("ext", "jpg")
+                                put("filename", "chat_img_${idx + 1}.jpg")
+                                put("mime", "image/jpeg")
+                                put("sha256", sha)
+                                put("width", shot.optInt("width"))
+                                put("height", shot.optInt("height"))
+                                put("data_b64", b64)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Return from full-screen image viewer back to the exact pinned chat window.
+            back()
+            var returned = waitFor(3_000) {
+                appRoots().firstOrNull {
+                    it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+                }
+            }
+            if (returned == null) {
+                back()
+                returned = waitFor(2_000) {
+                    appRoots().firstOrNull {
+                        it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+                    }
+                }
+            }
+            if (returned == null) break
+            humanPause(300, 600)
+        }
+        return out
+    }
+
     /** 点某个会话最近一条通知上的按钮（按文字，如「标为已读」）。不用开屏。 */
     fun notificationAction(chat: String, label: String) {
         val entry = ChatRegistry.get(chat) ?: throw CmdError("no_route", "最近没有收到「$chat」的通知")
