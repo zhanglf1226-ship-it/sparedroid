@@ -39,6 +39,9 @@ class Message:
     media_items: tuple[dict, ...] = ()
     """Optional on-demand captured images/documents attached to this message turn."""
 
+    is_group: bool | None = None
+    """Verified chat scope from the phone's openChat check (False=DM, True=group, None=unspecified)."""
+
 
 @dataclass(frozen=True)
 class Notification:
