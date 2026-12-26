@@ -1141,7 +1141,7 @@ class BotAccessibilityService : AccessibilityService() {
                 // otherwise open top-right menu ("更多"/"更多信息"/"…") -> "用其他应用打开".
                 var openOther = findInAllWindows { n ->
                     val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                    t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
+                    t == "用其他应用打开" || t == "更多打开方式" || t == "Open with Other Apps" || t == "其他应用打开"
                 }
                 if (openOther == null) {
                     val moreBtn = findInAllWindows { n ->
@@ -1153,7 +1153,7 @@ class BotAccessibilityService : AccessibilityService() {
                         openOther = waitFor(3_000) {
                             findInAllWindows { n ->
                                 val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                                t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
+                                t == "用其他应用打开" || t == "更多打开方式" || t == "Open with Other Apps" || t == "其他应用打开"
                             }
                         }
                     }
