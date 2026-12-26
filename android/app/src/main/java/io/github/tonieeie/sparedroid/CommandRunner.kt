@@ -91,6 +91,25 @@ object CommandRunner {
         dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
+    /** Remove leftover staged items owned by SpareDroid before writing a clean filename. */
+    private fun pruneStagedMedia(ctx: Context, kind: String) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val isImage = kind == "image"
+        val collection = if (isImage) {
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        }
+        val relPrefix = if (isImage) "Pictures/SpareDroid%" else "Download/SpareDroid%"
+        runCatching {
+            ctx.contentResolver.delete(
+                collection,
+                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf(relPrefix),
+            )
+        }
+    }
+
     /** Stage downloaded bytes into MediaStore (Pictures/SpareDroid or Download/SpareDroid) for WeChat's picker. */
     private fun stageIntoMediaStore(
         ctx: Context,
@@ -318,6 +337,7 @@ object CommandRunner {
                         }
                         val displayName = SendMediaContract.stagedDisplayName(id, spec.filename)
                         val mime = AttachmentTypes.mimeOf(spec.filename)
+                        pruneStagedMedia(ctx, spec.kind)
                         stagedUri = stageIntoMediaStore(ctx, spec.kind, displayName, mime, localFile)
                         Thread.sleep(600)
 

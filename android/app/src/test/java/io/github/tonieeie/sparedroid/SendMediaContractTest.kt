@@ -64,7 +64,8 @@ class SendMediaContractTest {
         }
     }
 
-    @Test fun buildsUniqueStagedDisplayName() {
-        assertEquals("sd_ab12cd34_chart.png", SendMediaContract.stagedDisplayName("ab12cd349999", "chart.png"))
+    @Test fun preservesCleanStagedDisplayName() {
+        assertEquals("chart.png", SendMediaContract.stagedDisplayName("ab12cd349999", "chart.png"))
+        assertEquals("创新药清单.txt", SendMediaContract.stagedDisplayName("3f869f02aaaa", "创新药清单.txt"))
     }
 }

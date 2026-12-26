@@ -77,12 +77,15 @@ internal object SendMediaContract {
         return cleaned.take(96)
     }
 
-    /** Generate a unique MediaStore display name so WeChat's picker unambiguously finds our file. */
+    /**
+     * Return the clean, sanitized filename for MediaStore staging.
+     * [CommandRunner] prunes any leftover entries in ``Download/SpareDroid`` /
+     * ``Pictures/SpareDroid`` before staging so WeChat shows the clean original
+     * filename instead of a synthetic ``sd_<id>_`` prefix.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun stagedDisplayName(commandId: String, safeFilename: String): String {
-        val prefix = commandId.filter { it.isLetterOrDigit() }.take(8).ifEmpty { "sd" }
-        val ext = safeFilename.substringAfterLast('.', "")
-        val stem = safeFilename.substringBeforeLast('.').take(48)
-        return "sd_${prefix}_${stem}.${ext}"
+        return sanitizeFilename(safeFilename)
     }
 
     /**
