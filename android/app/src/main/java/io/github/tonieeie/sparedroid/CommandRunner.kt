@@ -29,7 +29,8 @@ object CommandRunner {
 
     fun submit(ctx: Context, cmd: JSONObject) {
         val app = ctx.applicationContext
-        exec.execute { run(app, cmd) }
+        val blocked = OwnerCapture.active || OwnerLane.local.active
+        exec.execute { run(app, cmd, blocked) }
     }
 
     /**
@@ -90,7 +91,7 @@ object CommandRunner {
         dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
-    private fun run(ctx: Context, cmd: JSONObject) {
+    private fun run(ctx: Context, cmd: JSONObject, blocked: Boolean) {
         val id = cmd.optString("id")
         val type = cmd.optString("type")
         val args = cmd.optJSONObject("args") ?: JSONObject()
@@ -104,6 +105,10 @@ object CommandRunner {
         val svc = BotAccessibilityService.instance
 
         try {
+            if (blocked || OwnerCapture.active || OwnerLane.local.active) {
+                result.put("ok", false).put("error", "local_identity_check")
+                return
+            }
             // 过期指令不执行：手机离线两小时后补发一句"收到"，比不发更糟。
             val expiresAt = args.optLong("expires_at", 0L)
             if (expiresAt > 0 && System.currentTimeMillis() > expiresAt) {
@@ -112,6 +117,10 @@ object CommandRunner {
             val cfg = Config(ctx)
             Features.require(cfg, Features.forCommand(type, args))
 
+            val expectedGroup: Boolean? = if (args.has("is_group") && !args.isNull("is_group")) {
+                args.getBoolean("is_group")
+            } else null
+
             // 通知快捷回复：用通知上的「回复」按钮直接发，不开屏、不开应用、不需要无障碍。
             // 服务器默认先试它（prefer_quick），通知上没有回复按钮再退回界面操作。
             if (type == "quick_reply" || (type == "send_text" && args.optBoolean("prefer_quick") && "quick_reply" in cfg.features)) {
@@ -119,7 +128,7 @@ object CommandRunner {
                 val text = args.getString("text")
                 if (text.isBlank()) throw CmdError("empty_text", "要发送的内容为空")
                 // 服务器给了应用包名就只找那个应用里的会话（WhatsApp 和企业微信里可能有同名的会话）
-                val entry = ChatRegistry.get(chat, args.optString("app").ifEmpty { null })
+                val entry = ChatRegistry.get(chat, args.optString("app").ifEmpty { null }, expectedGroup)
                 if (entry?.reply != null) {
                     quickReply(ctx, entry.reply, text)
                     result.put("chat", chat).put("method", "quick_reply").put("ok", true)
@@ -142,8 +151,14 @@ object CommandRunner {
                     if (text.isBlank()) throw CmdError("empty_text", "要发送的内容为空")
                     if (text.length > 4000) throw CmdError("text_too_long", "内容超过 4000 字")
                     touchedUi = true
-                    svc.openChat(chat, args.optString("app"))
-                    svc.sendText(text, args.optString("send_label", "发送"))
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
+                    svc.sendText(
+                        text,
+                        args.optString("send_label", "发送"),
+                        expectedChat = chat,
+                        expectedGroup = expectedGroup,
+                        expectedWindowId = winId,
+                    )
                     result.put("chat", chat).put("method", "ui")
                 }
                 "reply_quote" -> {
@@ -153,7 +168,7 @@ object CommandRunner {
                     val key = args.getString("quote_key")
                     if (text.isBlank()) throw CmdError("empty_text", "要发送的内容为空")
                     touchedUi = true
-                    svc.openChat(chat, args.optString("app"))
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
                     val why = svc.quoteMessage(key, args.optInt("max_pages", 5), args.optString("quote_label", "引用"))
                     result.put("chat", chat)
                     result.put("quoted", why == null)
@@ -161,7 +176,13 @@ object CommandRunner {
                         result.put("quote_failed", why)
                         if (!args.optBoolean("fallback_plain", true)) throw CmdError("quote_failed", why)
                     }
-                    svc.sendText(text, args.optString("send_label", "发送"))
+                    svc.sendText(
+                        text,
+                        args.optString("send_label", "发送"),
+                        expectedChat = chat,
+                        expectedGroup = expectedGroup,
+                        expectedWindowId = winId,
+                    )
                 }
                 "share_file" -> {
                     // 下载服务器上的文件（如 PDF），分享到指定会话；caption 作为留言一起发
@@ -221,7 +242,7 @@ object CommandRunner {
                 "snapshot" -> {
                     val chat = args.getString("chat")
                     touchedUi = true
-                    svc.openChat(chat, args.optString("app"))
+                    svc.openChat(chat, args.optString("app"), expectedGroup)
                     // 等消息列表渲染完并自然停留片刻，避免闪进闪退
                     Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)

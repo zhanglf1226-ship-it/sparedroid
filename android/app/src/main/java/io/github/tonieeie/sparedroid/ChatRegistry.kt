@@ -19,13 +19,20 @@ object ChatRegistry {
         val reply: android.app.Notification.Action? = null,
         /** 通知上的全部按钮（标为已读、回复、接听……），按文字点。 */
         val actions: List<android.app.Notification.Action> = emptyList(),
+        /** 来自系统通知的群聊/单聊类型证据（true=群聊，false=单聊，null=未知）。 */
+        val isGroup: Boolean? = null,
     )
 
-    // 每个会话存两份：按「应用 + 会话名」（快捷回复用，不同应用里同名的会话不会串）和只按会话名（企业微信流程沿用）
+    // 每个会话按「应用 + 会话名 + 类型」独立保存，避免同名群聊与私聊互相覆盖；同时保留旧键兼容未传类型的调用方。
     private const val MAX = 600
     private const val SEP = "\u0000"
     private val map = object : LinkedHashMap<String, Entry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > MAX
+    }
+
+    private fun typedKey(chat: String, app: String, isGroup: Boolean): String {
+        val kind = if (isGroup) "group" else "dm"
+        return if (app.isNotEmpty()) "$app$SEP$chat$SEP$kind" else "$chat$SEP$kind"
     }
 
     fun put(
@@ -33,15 +40,34 @@ object ChatRegistry {
         intent: PendingIntent,
         actions: List<android.app.Notification.Action> = emptyList(),
         app: String = "",
+        isGroup: Boolean? = null,
     ) = synchronized(map) {
         val reply = actions.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
-        val entry = Entry(intent, System.currentTimeMillis(), reply, actions)
+        val entry = Entry(intent, System.currentTimeMillis(), reply, actions, isGroup)
         map[chat] = entry
         if (app.isNotEmpty()) map["$app$SEP$chat"] = entry
+        if (isGroup != null) {
+            map[typedKey(chat, "", isGroup)] = entry
+            if (app.isNotEmpty()) map[typedKey(chat, app, isGroup)] = entry
+        }
     }
 
-    /** 给了 [app] 就只认那个应用里的这个会话；不给就是最近一条叫这个名字的通知（任何应用）。 */
-    fun get(chat: String, app: String? = null): Entry? = synchronized(map) {
+    /** 校验已缓存入口的会话类型是否与期望兼容：禁止已知群聊与已知私聊互相串投。 */
+    internal fun entryMatches(entryIsGroup: Boolean?, expectedGroup: Boolean?): Boolean =
+        expectedGroup == null || entryIsGroup == null || entryIsGroup == expectedGroup
+
+    /**
+     * 给了 [app] 就只认那个应用里的会话；给了 [expectedGroup] 就优先取对应类型槽位，
+     * 绝不返回矛盾类型（如群回复绝不取已知私聊入口），若系统未上报类型（null）则交由打开后的顶栏核验把关。
+     */
+    fun get(chat: String, app: String? = null, expectedGroup: Boolean? = null): Entry? = synchronized(map) {
+        if (expectedGroup != null) {
+            val typed = if (app.isNullOrEmpty()) map[typedKey(chat, "", expectedGroup)]
+                        else map[typedKey(chat, app, expectedGroup)]
+            if (typed != null && typed.isGroup == expectedGroup) return@synchronized typed
+            val fallback = if (app.isNullOrEmpty()) map[chat] else map["$app$SEP$chat"]
+            return@synchronized fallback?.takeIf { entryMatches(it.isGroup, expectedGroup) }
+        }
         if (app.isNullOrEmpty()) map[chat] else map["$app$SEP$chat"]
     }
 

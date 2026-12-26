@@ -11,6 +11,15 @@ internal object PrivateShare {
     private val command = Regex("[a-f0-9]{32}")
     private val checksum = Regex("[a-f0-9]{64}")
 
+    // Never turn missing/malformed evidence into a private grant. A group
+    // indication is always a veto, even if the action creator is untrusted.
+    fun groupEvidence(raw: Any?, pkg: String, creator: String?): Boolean? = when {
+        raw !is Boolean -> null
+        raw -> true
+        pkg == WECHAT && creator != WECHAT -> null
+        else -> false
+    }
+
     const val WINDOW_MS = 86_400_000L
 
     // One application process. Only negative evidence survives listener/target changes.

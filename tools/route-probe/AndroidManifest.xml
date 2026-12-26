@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<application android:allowBackup="false" android:label="SpareDroid 本地路由统计">
+ <service android:name=".Probe" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+  <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+ </service>
+</application>
+</manifest>

@@ -40,6 +40,7 @@ fun norm(s: String): String = NORM_RE.replace(s, " ").trim(' ')
  */
 class BotAccessibilityService : AccessibilityService() {
 
+    internal val ownerFlow = OwnerFlow(this)
     private val main = Handler(Looper.getMainLooper())
     private lateinit var cfg: Config
     private var lastAutoDumpAt = 0L
@@ -64,12 +65,13 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun markDisconnected() {
+        ownerFlow.disconnect()
         if (instance === this) instance = null
         Status.accessibilityConnected = false
         Status.error("无障碍服务被关闭")
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() = ownerFlow.disconnect()
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         // 系统回调里抛出的异常会让整个 App 崩掉，有的手机会顺手把崩过的无障碍服务关掉。
@@ -81,6 +83,10 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun onEvent(e: AccessibilityEvent) {
+        if (OwnerCapture.active || OwnerLane.local.active) {
+            runCatching { ownerFlow.event(e) }.onFailure { ownerFlow.disconnect() }
+            return
+        }
         if (e.packageName?.toString() !in cfg.apps) return
         Status.lastWeComEventAt = System.currentTimeMillis()
 
@@ -97,6 +103,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     fun enqueueDump(reason: String, activity: String? = null) {
+        if (OwnerCapture.active || OwnerLane.local.active) return
         val root = appRoot() ?: return
         val payload = JSONObject().apply {
             put("reason", reason)
@@ -114,10 +121,11 @@ class BotAccessibilityService : AccessibilityService() {
      * [app] 是服务器指定的聊天应用（企业微信 / 微信）。给了就只认那个应用里的这个会话，
      * 免得企业微信群和微信群同名时进错地方；没给（旧服务器）就先认企业微信，再认任何应用。
      */
-    fun openChat(chat: String, app: String = "") {
-        val entry = (if (app.isNotEmpty()) ChatRegistry.get(chat, app)
-                     else ChatRegistry.get(chat, WEWORK_PACKAGE) ?: ChatRegistry.get(chat))
-            ?: throw CmdError("no_route", "最近没有收到「$chat」的通知，打不开这个会话（App 重启后要等对方再发一条）")
+    fun openChat(chat: String, app: String = "", expectedGroup: Boolean? = null): Int {
+        val entry = (if (app.isNotEmpty()) ChatRegistry.get(chat, app, expectedGroup)
+                     else ChatRegistry.get(chat, WEWORK_PACKAGE, expectedGroup)
+                         ?: ChatRegistry.get(chat, null, expectedGroup))
+            ?: throw CmdError("no_route", "最近没有收到「$chat」对应类型的通知，打不开这个会话（App 重启后要等对方再发一条）")
 
         val opts: Bundle? = if (Build.VERSION.SDK_INT >= 34) {
             ActivityOptions.makeBasic()
@@ -129,9 +137,9 @@ class BotAccessibilityService : AccessibilityService() {
         // On Android 14–16 a notification PendingIntent can wake the process before
         // the target chat Activity finishes attaching; retry the same intent if the
         // first attempt does not surface a matching chat root.
-        var opened = false
+        var matchedWindowId = -1
         repeat(3) { attempt ->
-            if (opened) return@repeat
+            if (matchedWindowId >= 0) return@repeat
             try {
                 entry.intent.send(this, 0, null, null, null, null, opts)
             } catch (e: PendingIntent.CanceledException) {
@@ -139,14 +147,15 @@ class BotAccessibilityService : AccessibilityService() {
                     throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
                 }
             }
-            opened = waitFor(if (attempt == 0) 4_000 else 3_000) {
-                if (appRoots().any { titleMatches(it, chat) && findEditable(it) != null }) true else null
-            } ?: false
+            matchedWindowId = waitFor(if (attempt == 0) 4_000 else 3_000) {
+                appRoots().firstOrNull { titleMatches(it, chat, expectedGroup) && findEditable(it) != null }?.windowId
+            } ?: -1
         }
-        if (!opened) throw CmdError(
+        if (matchedWindowId < 0) throw CmdError(
             "chat_not_opened",
-            "打开后没认出「$chat」的聊天界面（标题不符或没有输入框），已停止，不发送"
+            "打开后没认出「$chat」的聊天界面（标题/会话类型不符或没有输入框），已停止，不发送"
         )
+        return matchedWindowId
     }
 
     fun readScreen(): JSONObject {
@@ -172,11 +181,27 @@ class BotAccessibilityService : AccessibilityService() {
         if (delay > 0L) Thread.sleep(delay)
     }
 
-    fun sendText(text: String, sendLabel: String = "发送") {
+    fun sendText(
+        text: String,
+        sendLabel: String = "发送",
+        expectedChat: String? = null,
+        expectedGroup: Boolean? = null,
+        expectedWindowId: Int = -1,
+    ) {
+        fun verifyTarget(r: AccessibilityNodeInfo) {
+            if (expectedWindowId >= 0 && r.windowId != expectedWindowId) {
+                throw CmdError("target_changed", "发送前聊天窗口编号已变化，已停止，不发送")
+            }
+            if (!expectedChat.isNullOrEmpty() && !titleMatches(r, expectedChat, expectedGroup)) {
+                throw CmdError("target_changed", "发送前聊天标题或会话类型已变化，已停止，不发送")
+            }
+        }
+
         // 打开聊天页后先自然停留片刻，模拟人眼扫一眼消息再点输入框。
         humanPause(900, 1_900)
 
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
+        verifyTarget(root)
         val input = findEditable(root)
             ?: throw CmdError("no_input", "没找到输入框（可能处于语音输入模式）")
 
@@ -193,11 +218,13 @@ class BotAccessibilityService : AccessibilityService() {
         waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
             ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
 
-        // 按字数增加拟人输入/核对停顿，避免“瞬贴秒发”触发风控；停顿后重新获取按钮节点防止失效。
+        // 按字数增加拟人输入/核对停顿，避免“瞬贴秒发”触发风控；停顿后重新获取按钮节点并二次复核目标。
         val baseReviewMs = (1_400L + text.length.toLong() * 24L).coerceIn(1_600L, 5_200L)
         humanPause((baseReviewMs * 0.8).toLong(), (baseReviewMs * 1.25).toLong())
 
-        val sendBtn = waitFor(3_000) { appRoot()?.let { findByExactText(it, sendLabel) } }
+        val liveRoot = appRoot() ?: throw CmdError("not_target_app", "点击发送前前台已离开受控应用，已停止")
+        verifyTarget(liveRoot)
+        val sendBtn = findByExactText(liveRoot, sendLabel)
             ?: throw CmdError("no_send_button", "填字后没出现「$sendLabel」按钮")
         if (!click(sendBtn)) throw CmdError("click_failed", "点「$sendLabel」失败")
 
@@ -773,27 +800,42 @@ class BotAccessibilityService : AccessibilityService() {
      * 微信 8.0.52+ 在 1:1 单聊页常隐藏顶栏标题 TextView（顶栏只剩「更多信息」按钮），
      * 此时在确认顶栏无其他冲突标题文字的前提下，用左侧来信头像（"<chat>头像"）兜底核验。
      */
-    private fun titleMatches(root: AccessibilityNodeInfo, chat: String): Boolean {
+    private fun titleMatches(
+        root: AccessibilityNodeInfo,
+        chat: String,
+        expectedGroup: Boolean? = null,
+    ): Boolean {
         val m = resources.displayMetrics
         val limit = m.heightPixels * 0.15
         var hit = false
         var headerBottom = (m.heightPixels * 0.11).toInt()
         val r = Rect()
+        val topBarTexts = mutableListOf<String>()
         TreeDumper.walk(root) { n ->
-            if (hit) return@walk
+            if (!n.isVisibleToUser || n.isEditable) return@walk
             val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
             n.getBoundsInScreen(r)
-            if (r.top < limit && titleNameMatches(t, chat)) {
-                hit = true
-                return@walk
+            if (!r.isEmpty && r.top < limit) {
+                val txt = n.text?.toString()?.trim()
+                if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
+                val descText = n.contentDescription?.toString()?.trim()
+                if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
+                if (titleNameMatches(t, chat)) hit = true
             }
             val desc = n.contentDescription?.toString()?.trim()
             if (r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
                 headerBottom = r.bottom
             }
         }
+        val isWechat = root.packageName?.toString() == PrivateShare.WECHAT
+        if (expectedGroup == true) {
+            return groupHeaderMatches(topBarTexts, chat, requireMemberCount = isWechat)
+        }
+        if (expectedGroup == false && dmHeaderRejectsGroup(topBarTexts)) {
+            return false
+        }
         if (hit) return true
-        if (root.packageName?.toString() != "com.tencent.mm") return false
+        if (!isWechat) return false
 
         val halfWidth = m.widthPixels / 2
         val headerTexts = mutableListOf<String>()

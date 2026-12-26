@@ -72,6 +72,9 @@ class MainActivity : Activity() {
             text = t; setOnClickListener { onClick() }
         }
 
+        col.addView(button("主人身份核对（本机，不发送）") {
+            startActivity(Intent(this, OwnerActivity::class.java))
+        })
         val endpoint = field(cfg.endpoint, "https://bot.example.com")
         val token = field(cfg.token, "和服务器约定的口令", secret = true)
         val botName = field(cfg.botName, "机器人在群里的名字（可留空）")
