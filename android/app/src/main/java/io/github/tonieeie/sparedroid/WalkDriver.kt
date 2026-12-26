@@ -138,8 +138,9 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
             wake(true)
         }
         if (OwnerIdentity.sameSurface(window, activity, e.windowId, name, true)) return
-        val page = if (!name.startsWith("com.tencent.mm.")) null else when (name.substringAfterLast('.')) {
-            "ChattingUI", "ChattingUIFragment", "ChattingUI\$a" -> Page.CHAT
+        val shortName = name.substringAfterLast('.')
+        val page = if (!name.startsWith("com.tencent.mm.")) null else when (shortName) {
+            "ChattingUI", "ChattingMainUI", "ChattingUIFragment", "ChattingUI\$a" -> Page.CHAT
             "SingleChatInfoUI", "ChatInfoUI" -> Page.INFO
             "ContactInfoUI", "ContactProfileUI", "ContactInfoNewUI" -> Page.PROFILE
             else -> null
@@ -152,10 +153,22 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
             return
         }
         if (sameStructuralChat(flow.expected, page, window, e.windowId, activity, pending)) return
+        val rootOk = e.windowId != window && e.windowId >= 0 && runCatching { root() }.isSuccess
+        val eventLive = e.windowId >= 0 && svc.windows.any { it.id == e.windowId && (it.isActive || it.isFocused) }
+        if (backgroundWechatEvent(flow.expected, page, window, e.windowId, waitingReply, rootOk, eventLive)) return
         val widget = name.startsWith("android.widget.") || name.startsWith("android.view.")
         transitionFault(flow.expected, page, window, e.windowId, pending, waitingReply, widget)?.let {
             val timing = if (pending) " · 复核第${elapsedRealtime() - inspectionStart}毫秒" else ""
-            return end(it + timing)
+            val detail = if (it.startsWith("W2 ")) {
+                val kind = when {
+                    page != null -> page.name
+                    shortName == "LauncherUI" -> "LAUNCHER"
+                    widget -> "WIDGET"
+                    else -> "OTHER"
+                }
+                " · 根${if (rootOk) 1 else 0}活${if (eventLive) 1 else 0}类$kind"
+            } else ""
+            return end(it + timing + detail)
         }
         activity = name
         window = e.windowId

@@ -142,6 +142,21 @@ internal fun sameStructuralChat(
 ): Boolean = activity == "structure" && previousId >= 0 && currentId == previousId &&
     actual == OwnerWalk.Page.CHAT && (pending || expected == OwnerWalk.Page.INFO)
 
+/**
+ * A closing or background WeChat window (e.g. LauncherUI behind ChattingMainUI)
+ * can emit TYPE_WINDOW_STATE_CHANGED after the chat window is already active.
+ * Ignore it only while waiting to enter INFO, never during receipt wait or send,
+ * and only when the tracked chat window is still the active focused root while
+ * the event window is neither active nor focused.
+ */
+internal fun backgroundWechatEvent(
+    expected: OwnerWalk.Page?, actual: OwnerWalk.Page?,
+    previousId: Int, eventId: Int, waitingReply: Boolean,
+    rootMatchesTracked: Boolean, eventWindowActiveOrFocused: Boolean
+): Boolean = !waitingReply && expected == OwnerWalk.Page.INFO && actual != expected &&
+    previousId >= 0 && eventId >= 0 && eventId != previousId &&
+    rootMatchesTracked && !eventWindowActiveOrFocused
+
 /** Diagnostic only. Never turn an unclassified window event into permission to proceed. */
 internal fun transitionFault(
     expected: OwnerWalk.Page?, actual: OwnerWalk.Page?, previousId: Int, currentId: Int,

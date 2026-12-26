@@ -47,4 +47,21 @@ class WindowTransitionTest {
         assertFalse(sameStructuralChat(Page.INFO, Page.CHAT, 7, 7, "com.tencent.mm.ui.SingleChatInfoUI", false))
         assertFalse(sameStructuralChat(Page.INFO, Page.CHAT, -1, -1, "structure", false))
     }
+
+    @Test fun backgroundWechatEventIgnoredOnlyWhileTrackedChatRemainsActiveAndEventInactive() {
+        assertTrue(backgroundWechatEvent(Page.INFO, null, 7, 6, false, true, false))
+        assertTrue(backgroundWechatEvent(Page.INFO, Page.CHAT, 7, 6, false, true, false))
+        // Never ignore when the expected INFO page arrives.
+        assertFalse(backgroundWechatEvent(Page.INFO, Page.INFO, 7, 8, false, true, false))
+        // Never ignore if tracked chat lost focus/changed root, or if event window is active/focused.
+        assertFalse(backgroundWechatEvent(Page.INFO, null, 7, 6, false, false, false))
+        assertFalse(backgroundWechatEvent(Page.INFO, null, 7, 6, false, true, true))
+        // Never ignore while waiting for receipt or during send stage (expected == null).
+        assertFalse(backgroundWechatEvent(Page.INFO, null, 7, 6, true, true, false))
+        assertFalse(backgroundWechatEvent(null, null, 7, 6, false, true, false))
+        assertFalse(backgroundWechatEvent(Page.PROFILE, null, 7, 6, false, true, false))
+        // Never ignore invalid or same window IDs.
+        assertFalse(backgroundWechatEvent(Page.INFO, null, 7, -1, false, true, false))
+        assertFalse(backgroundWechatEvent(Page.INFO, null, 7, 7, false, true, false))
+    }
 }
