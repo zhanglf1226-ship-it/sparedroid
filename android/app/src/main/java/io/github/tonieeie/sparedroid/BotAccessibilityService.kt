@@ -1160,14 +1160,46 @@ class BotAccessibilityService : AccessibilityService() {
                 }
                 if (openOther != null && click(openOther)) {
                     humanPause(700, 1_100)
-                    val pickTarget = waitFor(4_000) {
+                    fun findSpareDroidTarget(): AccessibilityNodeInfo? =
                         findAnyWindowNode { n ->
                             val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                            t == "保存到 SpareDroid" || t == "SpareDroid"
+                            t == "保存到 SpareDroid" || t == "SpareDroid" || t.contains("SpareDroid")
+                        }
+
+                    var pickTarget = findSpareDroidTarget()
+                    // WeChat's "更多打开方式" sheet lists many apps; scroll down up to 4 times to reveal SpareDroid.
+                    var scrollAttempt = 0
+                    while (pickTarget == null && scrollAttempt < 4) {
+                        scrollAttempt++
+                        val sx = m.widthPixels / 2
+                        val y1 = (m.heightPixels * 0.80).toInt()
+                        val y2 = (m.heightPixels * 0.38).toInt()
+                        val path = android.graphics.Path().apply {
+                            moveTo(sx.toFloat(), y1.toFloat())
+                            lineTo(sx.toFloat(), y2.toFloat())
+                        }
+                        val gesture = android.accessibilityservice.GestureDescription.Builder()
+                            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 320))
+                            .build()
+                        dispatchGesture(gesture, null, null)
+                        humanPause(550, 800)
+                        pickTarget = findSpareDroidTarget()
+                    }
+                    // Fallback: tap "选择手机中的应用" to open system Android chooser.
+                    if (pickTarget == null) {
+                        findAnyWindowNode { n ->
+                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                            t == "选择手机中的应用" || t.contains("选择手机中的应用")
+                        }?.let { sysBtn ->
+                            if (click(sysBtn)) {
+                                humanPause(800, 1_200)
+                                pickTarget = waitFor(3_000) { findSpareDroidTarget() }
+                            }
                         }
                     }
-                    if (pickTarget != null) {
-                        click(pickTarget)
+                    val target = pickTarget
+                    if (target != null) {
+                        click(target)
                         // Handle Android chooser "仅此一次" if shown.
                         waitFor(1_800) {
                             findAnyWindowNode { n ->
