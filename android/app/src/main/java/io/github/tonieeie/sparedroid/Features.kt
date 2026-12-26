@@ -31,6 +31,7 @@ object Features {
         "reply_quote" -> "quote"
         "quick_reply" -> "quick_reply"
         "share_file" -> if (FileShareProvider.mimeOf(args.optString("filename")).startsWith("image/")) "images" else "files"
+        "send_media" -> if (args.optString("kind") == "image") "images" else "files"
         "snapshot", "dump" -> "read"
         "capture_media" -> "media_context"
         else -> null
