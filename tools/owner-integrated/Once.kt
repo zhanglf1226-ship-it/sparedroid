@@ -7,6 +7,7 @@ internal class Once(private val reserve: () -> Boolean) {
     private var window = -1
 
     fun arm(): String {
+        if (phase == 1 && challenge.isNotEmpty()) return challenge
         check(phase == 0) { "O1 本轮已使用或未清理" }
         challenge = (10000000 + java.security.SecureRandom().nextInt(90000000)).toString()
         phase = 1
