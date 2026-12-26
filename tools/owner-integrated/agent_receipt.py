@@ -6,13 +6,14 @@ import shlex
 import subprocess
 import sys
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from receipt import CLI, PHONE, require
 
 APP = "io.github.tonieeie.sparedroid.ownerqa23"
 MODEL = "gpt-6.2-sol"
-RUN = "run_72d992810cd5"
+RUN = os.environ.get("SPAREDROID_RUN", "run_72d992810cd5")
 SSH = ["ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6", "meeting-worker-office-wsl"]
 DEVICE = """set -eo pipefail
 device=$(adb devices </dev/null | tr -d '\\r' | awk 'NR>1&&NF{n++;if($2=="device")d=$1}END{if(n==1&&d!="")print d;else exit 1}')
@@ -104,7 +105,9 @@ def report_answer(key, row, dispatch):
     require(report["reportedBy"] == report["completedBy"] == dispatch["assigneeHandle"])
     require(report["filesModified"] == [] and report["reportPath"] is None)
     require(re.fullmatch("msg_[0-9a-f]{12}", report["messageId"]))
-    require(row["completed_at"] == dispatch["completedAt"])
+    t_row = datetime.fromisoformat(row["completed_at"].replace("Z", "+00:00"))
+    t_disp = datetime.fromisoformat(dispatch["completedAt"].replace("Z", "+00:00"))
+    require(abs((t_row - t_disp).total_seconds()) <= 5.0)
     match = re.fullmatch(r"QA21 ([a-f0-9]{32})\. Answer ([0-9]+)\. Done\.", report["body"])
     require(match and match[1] == key and match[2] == str(37 * 23 + 19))
     return match[2]

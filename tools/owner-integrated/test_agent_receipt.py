@@ -19,7 +19,8 @@ class AgentReceiptTest(unittest.TestCase):
                            body=f"QA21 {self.key}. Answer 870. Done.", reportedBy="worker1",
                            completedBy="worker1", filesModified=[], reportPath=None, messageId="msg_0123456789ab")
         self.row = dict(id=self.task, run_id=RUN, spec=spec(self.key), status="completed",
-                        completed_at="now", result=json.dumps(self.report))
+                        completed_at="2026-12-26T06:43:02.776Z", result=json.dumps(self.report))
+        self.worker["dispatch"]["completedAt"] = "2026-12-26T06:43:02.774Z"
         self.tasks = dict(runId=RUN, tasks=[self.row])
 
     def answer(self):
@@ -45,6 +46,7 @@ class AgentReceiptTest(unittest.TestCase):
             (self.row, "result", f"QA21 {'b'*32}. Answer 870. Done."),
             (self.row, "spec", "other"), (self.row, "run_id", "other"),
             (self.worker["dispatch"], "status", "dispatched"),
+            (self.worker["dispatch"], "completedAt", "2026-12-26T06:43:15.000Z"),
             (projection, "outcome", "in_progress"), (projection, "dispatchId", "wrong"),
             (projection["evidence"], "durable", False),
             (projection["provider"], "model", "other"),
