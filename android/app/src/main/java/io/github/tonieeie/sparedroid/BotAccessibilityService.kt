@@ -818,6 +818,8 @@ class BotAccessibilityService : AccessibilityService() {
             if (!r.isEmpty && r.top < limit) {
                 val txt = n.text?.toString()?.trim()
                 if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
+                val descText = n.contentDescription?.toString()?.trim()
+                if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
                 if (titleNameMatches(t, chat)) hit = true
             }
             val desc = n.contentDescription?.toString()?.trim()

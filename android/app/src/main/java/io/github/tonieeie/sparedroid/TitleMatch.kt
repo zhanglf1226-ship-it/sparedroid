@@ -23,10 +23,10 @@ fun groupHeaderMatches(
     requireMemberCount: Boolean = true,
 ): Boolean {
     if (chat.isBlank() || headerTexts.isEmpty()) return false
-    return headerTexts.any { raw ->
-        val t = raw.trim()
-        t.isNotEmpty() && titleNameMatches(t, chat) && (!requireMemberCount || hasGroupMemberCount(t))
-    }
+    val cleaned = headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
+    val hasTitle = cleaned.any { titleNameMatches(it, chat) }
+    if (!hasTitle) return false
+    return !requireMemberCount || cleaned.any { hasGroupMemberCount(it) }
 }
 
 /** 顶栏出现群人数后缀 "(N)"（N >= 2）说明当前页是群聊，不得按 1:1 私聊放行。 */

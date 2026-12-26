@@ -12,6 +12,7 @@ class GroupChatMatchTest {
 
         assertTrue(groupHeaderMatches(listOf("周末徒步群(8)"), "周末徒步群", requireMemberCount = true))
         assertTrue(groupHeaderMatches(listOf("周末徒步群（12）"), "周末徒步群", requireMemberCount = true))
+        assertTrue(groupHeaderMatches(listOf("周末徒步群", "(8)"), "周末徒步群", requireMemberCount = true))
         assertTrue(
             groupHeaderMatches(
                 listOf("示例城市周末徒步活动报(21)"),
