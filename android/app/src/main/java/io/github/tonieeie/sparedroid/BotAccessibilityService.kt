@@ -397,40 +397,40 @@ class BotAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                // Also try tapping top-bar clickable dropdown container if "选择文件" TextView wasn't the dropdown trigger.
+                // WeChat 8.x FileSelectorUI renders 4 horizontal tabs (聊天 / 收藏 / 手机相册 / 手机文件)
+                // using an obfuscated custom View without text/contentDescription.
+                // Locate the 4 aligned clickable tabs below the top bar and pick the 4th tab (手机文件).
                 if (sourceBtn == null) {
                     val rootNow = appRoot()
                     if (rootNow != null) {
-                        val headerDropdowns = mutableListOf<AccessibilityNodeInfo>()
+                        val tabRow = mutableListOf<Pair<Rect, AccessibilityNodeInfo>>()
                         val r = Rect()
                         TreeDumper.walk(rootNow) { n ->
                             if (!n.isVisibleToUser || !n.isClickable) return@walk
                             n.getBoundsInScreen(r)
                             val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                            if (r.top in (m.heightPixels * 0.08).toInt()..(m.heightPixels * 0.18).toInt() &&
-                                r.left > (m.widthPixels * 0.20).toInt() &&
-                                r.right < (m.widthPixels * 0.85).toInt() &&
-                                t != "取消" && t != "Cancel"
+                            val h = r.height()
+                            val w = r.width()
+                            if (t.isEmpty() &&
+                                r.top in (m.heightPixels * 0.08).toInt()..(m.heightPixels * 0.16).toInt() &&
+                                h in 70..220 && w in 100..420
                             ) {
-                                headerDropdowns.add(n)
+                                tabRow.add(Rect(r) to n)
                             }
                         }
-                        headerDropdowns.firstOrNull()?.let { dd ->
-                            if (click(dd)) {
-                                humanPause(700, 1_100)
-                                sourceBtn = waitFor(2_000) {
-                                    findInPickerWindows { n ->
-                                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                                        t in sourceLabels
-                                    }
-                                }
+                        val sortedTabs = tabRow
+                            .sortedBy { it.first.left }
+                            .filterIndexed { idx, cur ->
+                                idx == 0 || kotlin.math.abs(cur.first.top - tabRow.first().first.top) <= 30
                             }
+                        if (sortedTabs.size >= 4) {
+                            sourceBtn = sortedTabs[3].second
                         }
                     }
                 }
                 val chosenSource = sourceBtn
                 if (chosenSource != null && click(chosenSource)) {
-                    humanPause(1_000, 1_400)
+                    humanPause(1_200, 1_600)
                 }
             }
 
@@ -491,7 +491,7 @@ class BotAccessibilityService : AccessibilityService() {
                     }
                     throw CmdError(
                         "staged_file_not_found",
-                        "文件选择器里未找到精确暂存文件「$stagedDisplayName」，top=${topNodes.joinToString(";").take(260)}"
+                        "文件选择器里未找到精确暂存文件「$stagedDisplayName」，fg=${describeForeground().take(160)} | top=${topNodes.joinToString(";").take(140)}"
                     )
                 }
             if (!click(pickedFile)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
