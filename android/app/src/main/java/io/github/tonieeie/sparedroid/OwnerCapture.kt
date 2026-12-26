@@ -79,11 +79,12 @@ internal object OwnerCapture {
         if (!profile || candidate != null) return
         reading = true
         reason = "B2 资料页停留时间不足"
-        val window = e.windowId
+        var window = e.windowId
+        var retries = 0
         profileWindow = window
         profilePage = page
         val attempt = ++revision
-        val reader = OwnerIdentity.Observation.Reader(window)
+        var reader = OwnerIdentity.Observation.Reader(window)
         fun sample() {
             if (ticket !== key || attempt != revision) return
             sampled = true
@@ -96,7 +97,16 @@ internal object OwnerCapture {
                 reason = "B42 无法刷新活动窗口"
                 check(root.refresh())
                 reason = "B43 活动窗口与资料页事件不符"
-                check(root.windowId == window)
+                if (root.windowId != window && retries < 2 &&
+                    root.packageName?.toString() == PrivateShare.WECHAT &&
+                    root.window?.isActive == true && root.window?.isFocused == true) {
+                    retries++
+                    window = root.windowId
+                    profileWindow = window
+                    reader = OwnerIdentity.Observation.Reader(window)
+                    candidate = null
+                    reason = "B43 同窗口刷新重试${retries}"
+                } else check(root.windowId == window)
                 reason = "B5 窗口未聚焦"
                 check(root.window?.isActive == true &&
                     root.window?.isFocused == true)
@@ -135,7 +145,12 @@ internal object OwnerCapture {
                     reading = false
                     handler.postDelayed({ clear(key) }, 30000)
                 }
-            }.onFailure { clear(key) }
+            }.onFailure {
+                if (reason.startsWith("B43 同窗口刷新重试") && ticket === key) {
+                    reading = true
+                    handler.postDelayed({ sample() }, 250)
+                } else clear(key)
+            }
         }
         handler.postDelayed({ sample() }, 950)
     }
