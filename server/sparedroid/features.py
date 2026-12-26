@@ -17,6 +17,7 @@ FEATURES: dict[str, tuple[str, bool]] = {
     "files": ("send files", True),
     "images": ("send images", True),
     "read": ("read the screen", True),
+    "media_context": ("on-demand chat image/document context reading", True),
     "control": ("operate apps: launch, tap, type, scroll, long-press, swipe, notification buttons", True),
     "screenshot": ("screenshots of allow-listed apps (Android 11+)", False),
     "wake_screen": ("wake the screen before touching the UI", True),

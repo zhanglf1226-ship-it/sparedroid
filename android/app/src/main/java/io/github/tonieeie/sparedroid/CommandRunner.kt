@@ -140,7 +140,7 @@ object CommandRunner {
             if (svc == null) throw CmdError("a11y_off", "无障碍服务没开，无法操作手机界面")
 
             // 要动界面的指令：先确保屏幕亮着（黑屏时读得到界面、但填不了字）
-            if (type in setOf("send_text", "reply_quote", "share_file", "snapshot", "run") && "wake_screen" in cfg.features) {
+            if (type in setOf("send_text", "reply_quote", "share_file", "snapshot", "capture_media", "run") && "wake_screen" in cfg.features) {
                 result.put("woke_screen", svc.wakeScreen())
             }
 
@@ -242,11 +242,34 @@ object CommandRunner {
                 "snapshot" -> {
                     val chat = args.getString("chat")
                     touchedUi = true
-                    svc.openChat(chat, args.optString("app"), expectedGroup)
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
                     // 等消息列表渲染完并自然停留片刻，避免闪进闪退
                     Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)
                     result.put("screen", svc.readScreen())
+                    if (args.optBoolean("capture_images", false) && "media_context" in cfg.features) {
+                        val captured = svc.captureChatImages(
+                            expectedChat = chat,
+                            expectedGroup = expectedGroup,
+                            expectedWindowId = winId,
+                            maxImages = args.optInt("max_images", 2),
+                        )
+                        if (captured.length() > 0) result.put("media_items", captured)
+                    }
+                }
+                "capture_media" -> {
+                    val chat = args.getString("chat")
+                    touchedUi = true
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(700, 1_301))
+                    val captured = svc.captureChatImages(
+                        expectedChat = chat,
+                        expectedGroup = expectedGroup,
+                        expectedWindowId = winId,
+                        maxImages = args.optInt("max_images", 2),
+                    )
+                    result.put("chat", chat)
+                    result.put("media_items", captured)
                 }
                 "dump" -> result.put("dump", svc.dumpTree())
                 "home" -> svc.goHome()
@@ -281,7 +304,7 @@ object CommandRunner {
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
             if (touchedUi && args.optBoolean("return_home", true)) {
                 runCatching {
-                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "snapshot")) {
+                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "snapshot", "capture_media")) {
                         svc?.back()
                         Thread.sleep(ThreadLocalRandom.current().nextLong(1_400, 2_801))
                     }
