@@ -7,7 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 /** Narrow layout for the approved 1200 x 2670 phone. No coordinate taps. */
 internal class FixedInput(private val app: LocalOnly) {
     private val record = OwnerRecord(app)
-    private val used = java.io.File(app.noBackupFilesDir, "qa22-consumed")
+    private val used = java.io.File(app.noBackupFilesDir, "qa23-consumed")
     val once = Once { used.createNewFile() }
     private var editor: Node? = null
 

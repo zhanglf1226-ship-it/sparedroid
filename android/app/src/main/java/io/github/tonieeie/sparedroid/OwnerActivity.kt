@@ -12,7 +12,7 @@ import android.widget.ScrollView
 
 /** Not exported. No extras, clipboard, editable fields, saved view state or network. */
 class OwnerActivity : Activity() {
-    private val fixed get() = application is FixedTrial
+    private val fixed get() = application as? FixedTrial
     private lateinit var column: LinearLayout
     private val record by lazy { OwnerRecord(this) }
     private var session = Any()
@@ -29,7 +29,7 @@ class OwnerActivity : Activity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         setContentView(ScrollView(this).apply { addView(column) })
-        display((if (fixed) "绑定不发送，单次试发需另点按钮。" else "仅核对身份，不发送。") + "点击开始后，从主人私聊点右上角菜单，停留三秒再点头像，资料页停留五秒，再从最近任务返回。请在 90 秒内完成，读取后 30 秒内核对。")
+        display((if (fixed != null) "绑定不发送，单次试发需另点按钮。" else "仅核对身份，不发送。") + "点击开始后，从主人私聊点右上角菜单，停留三秒再点头像，资料页停留五秒，再从最近任务返回。请在 90 秒内完成，读取后 30 秒内核对。")
         startButton()
     }
 
@@ -46,12 +46,19 @@ class OwnerActivity : Activity() {
             column.addView(TextView(this).apply {
                 text = "本轮核对最多 4 分钟。期间微信新通知不转发，远端指令会被拒绝。完成后请点结束监听。"
             })
-            button(if (fixed) "授权仅一次：核验通过：870" else "等待新通知并自动核对（不发送）") {
+            button(if (fixed != null) "授权仅一次：核验通过：870" else "等待新通知并自动核对（不发送）") {
                 val live = BotAccessibilityService.instance?.ownerFlow
-                if (live != null && live.listen()) {
+                if (live == null) reset("无障碍服务未就绪")
+                else if (fixed != null) runCatching {
+                    check(live.listen())
+                    val challenge = fixed!!.armOnce()
+                    listening = live
+                    display("已授权一次。请用主人微信发送下面的 8 位测试码，随后保持手机不动。\n$challenge")
+                }.onFailure { reset("单次授权失败：" + (it.message ?: it.javaClass.simpleName)) }
+                else if (live.listen()) {
                     listening = live
                     noticePanel(live)
-                } else reset(live?.report() ?: "无障碍服务未就绪")
+                } else reset(live.report())
             }
         }
         button("开始本机核对") {
