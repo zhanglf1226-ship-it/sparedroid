@@ -430,7 +430,19 @@ class BotAccessibilityService : AccessibilityService() {
                 }
                 val chosenSource = sourceBtn
                 if (chosenSource != null && click(chosenSource)) {
-                    humanPause(1_200, 1_600)
+                    humanPause(1_000, 1_400)
+                }
+                // On Android 11+, WeChat's 4th tab shows "你需要从手机中选择文件" with a "选取" button
+                // that launches Android's system DocumentsUI picker.
+                waitFor(2_000) {
+                    findInAllWindows { n ->
+                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                        t == "选取" || t == "去选取" || t == "Select" || t == "Choose"
+                    }
+                }?.let { pickFromPhoneBtn ->
+                    if (click(pickFromPhoneBtn)) {
+                        humanPause(1_200, 1_600)
+                    }
                 }
             }
 
