@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.tonieeie.sparedroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.6.0-multimodal"
+        versionCode = 14
+        versionName = "0.7.0-scheduler"
     }
 
     buildTypes {

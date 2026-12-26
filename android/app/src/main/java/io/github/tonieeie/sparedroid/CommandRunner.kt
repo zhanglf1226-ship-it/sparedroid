@@ -184,6 +184,7 @@ object CommandRunner {
             val expectedGroup: Boolean? = if (args.has("is_group") && !args.isNull("is_group")) {
                 args.getBoolean("is_group")
             } else null
+            val allowSearch = args.optBoolean("allow_search", false)
 
             // 通知快捷回复：用通知上的「回复」按钮直接发，不开屏、不开应用、不需要无障碍。
             // 服务器默认先试它（prefer_quick），通知上没有回复按钮再退回界面操作。
@@ -215,7 +216,7 @@ object CommandRunner {
                     if (text.isBlank()) throw CmdError("empty_text", "要发送的内容为空")
                     if (text.length > 4000) throw CmdError("text_too_long", "内容超过 4000 字")
                     touchedUi = true
-                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup, allowSearch)
                     svc.sendText(
                         text,
                         args.optString("send_label", "发送"),
@@ -342,7 +343,7 @@ object CommandRunner {
                         Thread.sleep(600)
 
                         touchedUi = true
-                        val winId = svc.openChat(spec.chat, args.optString("app"), expectedGroup)
+                        val winId = svc.openChat(spec.chat, args.optString("app"), expectedGroup, allowSearch)
                         svc.sendChatMedia(
                             expectedChat = spec.chat,
                             expectedGroup = expectedGroup,

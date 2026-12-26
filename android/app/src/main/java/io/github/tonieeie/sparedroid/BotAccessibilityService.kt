@@ -120,12 +120,31 @@ class BotAccessibilityService : AccessibilityService() {
     /**
      * [app] 是服务器指定的聊天应用（企业微信 / 微信）。给了就只认那个应用里的这个会话，
      * 免得企业微信群和微信群同名时进错地方；没给（旧服务器）就先认企业微信，再认任何应用。
+     *
+     * 默认仅使用 [ChatRegistry] 中缓存的同类型通知意图；仅当服务器显式下发
+     * [allowSearch]=true（如白名单定时群推且最近无通知或 App 刚重启）时，才允许
+     * 拉起目标应用首页并在聊天列表/搜索结果中精确唯一匹配目标会话，打开后仍强制执行
+     * [titleMatches] 顶栏群名与成员数校验，歧义或标题不符一律中止。
      */
-    fun openChat(chat: String, app: String = "", expectedGroup: Boolean? = null): Int {
+    fun openChat(
+        chat: String,
+        app: String = "",
+        expectedGroup: Boolean? = null,
+        allowSearch: Boolean = false,
+    ): Int {
         val entry = (if (app.isNotEmpty()) ChatRegistry.get(chat, app, expectedGroup)
                      else ChatRegistry.get(chat, WEWORK_PACKAGE, expectedGroup)
                          ?: ChatRegistry.get(chat, null, expectedGroup))
-            ?: throw CmdError("no_route", "最近没有收到「$chat」对应类型的通知，打不开这个会话（App 重启后要等对方再发一条）")
+
+        if (entry == null) {
+            if (!allowSearch) {
+                throw CmdError(
+                    "no_route",
+                    "最近没有收到「$chat」对应类型的通知，打不开这个会话（App 重启后要等对方再发一条）"
+                )
+            }
+            return openChatViaLauncherSearch(chat, app, expectedGroup)
+        }
 
         val opts: Bundle? = if (Build.VERSION.SDK_INT >= 34) {
             ActivityOptions.makeBasic()
@@ -143,6 +162,9 @@ class BotAccessibilityService : AccessibilityService() {
             try {
                 entry.intent.send(this, 0, null, null, null, null, opts)
             } catch (e: PendingIntent.CanceledException) {
+                if (allowSearch) {
+                    return openChatViaLauncherSearch(chat, app, expectedGroup)
+                }
                 if (attempt == 0) {
                     throw CmdError("intent_canceled", "「$chat」的通知已失效，等对方再发一条")
                 }
@@ -151,11 +173,196 @@ class BotAccessibilityService : AccessibilityService() {
                 appRoots().firstOrNull { titleMatches(it, chat, expectedGroup) && findEditable(it) != null }?.windowId
             } ?: -1
         }
-        if (matchedWindowId < 0) throw CmdError(
-            "chat_not_opened",
-            "打开后没认出「$chat」的聊天界面（标题/会话类型不符或没有输入框），已停止，不发送"
-        )
+        if (matchedWindowId < 0) {
+            if (allowSearch) {
+                return openChatViaLauncherSearch(chat, app, expectedGroup)
+            }
+            throw CmdError(
+                "chat_not_opened",
+                "打开后没认出「$chat」的聊天界面（标题/会话类型不符或没有输入框），已停止，不发送"
+            )
+        }
         return matchedWindowId
+    }
+
+    /**
+     * 受控兜底开群：拉起目标聊天应用主界面 → 优先在首页消息列表精确唯一匹配，
+     * 否则点击顶部搜索按钮并按群聊分区精确唯一匹配；打开后再次强校验顶栏标题与群类型。
+     */
+    private fun openChatViaLauncherSearch(
+        chat: String,
+        app: String,
+        expectedGroup: Boolean?,
+    ): Int {
+        val targetPkg = app.ifEmpty {
+            if (PrivateShare.WECHAT in cfg.apps) PrivateShare.WECHAT else cfg.apps.firstOrNull().orEmpty()
+        }
+        if (targetPkg.isEmpty() || targetPkg !in cfg.apps) {
+            throw CmdError("not_allowed_app", "目标应用不在受控应用列表中：$targetPkg")
+        }
+        val launchIntent = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+            addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        } ?: throw CmdError("not_installed", "未安装目标聊天应用：$targetPkg")
+
+        startActivity(launchIntent)
+        val ready = waitFor(5_000) {
+            appRoots().firstOrNull { it.packageName?.toString() == targetPkg }
+        } ?: throw CmdError("launch_timeout", "拉起 $targetPkg 超时，未打开目标会话")
+
+        // If the app is already sitting inside the exact target chat, verify and return directly.
+        if (titleMatches(ready, chat, expectedGroup) && findEditable(ready) != null) {
+            return ready.windowId
+        }
+
+        val m = resources.displayMetrics
+        val minRowTop = (m.heightPixels * 0.11).toInt()
+
+        fun isOnWechatHome(root: AccessibilityNodeInfo): Boolean {
+            var hasWechatTab = false
+            var hasContactsTab = false
+            val r = Rect()
+            TreeDumper.walk(root) { n ->
+                if (!n.isVisibleToUser) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                n.getBoundsInScreen(r)
+                if (r.top >= (m.heightPixels * 0.85).toInt()) {
+                    if (t == "微信" || t == "Chats") hasWechatTab = true
+                    if (t == "通讯录" || t == "Contacts") hasContactsTab = true
+                }
+            }
+            return hasWechatTab && hasContactsTab
+        }
+
+        // Step back up to 3 levels to return to the home chat list if we landed in another screen.
+        repeat(3) {
+            val cur = appRoots().firstOrNull { it.packageName?.toString() == targetPkg } ?: return@repeat
+            if (titleMatches(cur, chat, expectedGroup) && findEditable(cur) != null) {
+                return cur.windowId
+            }
+            if (isOnWechatHome(cur)) return@repeat
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            humanPause(500, 800)
+        }
+
+        // Ensure the "微信" (Chats) tab is selected on home.
+        appRoots().firstOrNull { it.packageName?.toString() == targetPkg }?.let { homeRoot ->
+            var chatsTab: AccessibilityNodeInfo? = null
+            val r = Rect()
+            TreeDumper.walk(homeRoot) { n ->
+                if (chatsTab != null || !n.isVisibleToUser) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                n.getBoundsInScreen(r)
+                if (r.top >= (m.heightPixels * 0.85).toInt() && (t == "微信" || t == "Chats")) {
+                    chatsTab = n
+                }
+            }
+            chatsTab?.let { click(it); humanPause(350, 600) }
+        }
+
+        fun collectRows(root: AccessibilityNodeInfo): Pair<List<ChatSearchMatch.RowItem>, List<AccessibilityNodeInfo>> {
+            val items = mutableListOf<ChatSearchMatch.RowItem>()
+            val nodes = mutableListOf<AccessibilityNodeInfo>()
+            val r = Rect()
+            TreeDumper.walk(root) { n ->
+                if (!n.isVisibleToUser || n.isEditable) return@walk
+                val t = n.text?.toString()?.trim().orEmpty()
+                if (t.isEmpty()) return@walk
+                n.getBoundsInScreen(r)
+                if (r.isEmpty || r.top < minRowTop) return@walk
+                val idx = nodes.size
+                nodes.add(n)
+                items.add(ChatSearchMatch.RowItem(idx, t, r.top, r.bottom))
+            }
+            return items to nodes
+        }
+
+        fun clickAndVerify(node: AccessibilityNodeInfo): Int {
+            if (!click(node)) throw CmdError("click_failed", "点击目标会话「$chat」失败")
+            val openedWin = waitFor(4_500) {
+                appRoots().firstOrNull {
+                    it.packageName?.toString() == targetPkg &&
+                        titleMatches(it, chat, expectedGroup) &&
+                        findEditable(it) != null
+                }?.windowId
+            } ?: -1
+            if (openedWin < 0) {
+                throw CmdError(
+                    "chat_not_opened",
+                    "点进候选会话后未通过顶栏核验（标题/群类型不符或无输入框），已停止，不发送"
+                )
+            }
+            return openedWin
+        }
+
+        // First try an exact, unambiguous match on the visible home chat list.
+        val homeNow = appRoots().firstOrNull { it.packageName?.toString() == targetPkg }
+            ?: throw CmdError("not_target_app", "目标聊天应用未在前台：$targetPkg")
+        val (homeItems, homeNodes) = collectRows(homeNow)
+        when (val pickHome = ChatSearchMatch.pick(homeItems, chat, expectedGroup, minTop = minRowTop)) {
+            is ChatSearchMatch.PickOutcome.Unique -> return clickAndVerify(homeNodes[pickHome.index])
+            is ChatSearchMatch.PickOutcome.Ambiguous -> throw CmdError(
+                "chat_ambiguous",
+                "首页消息列表发现 ${pickHome.count} 个与「$chat」同名的候选会话，已停止，不发送"
+            )
+            ChatSearchMatch.PickOutcome.NotFound -> Unit
+        }
+
+        // Fallback to in-app top search button -> exact section-filtered unique match.
+        val searchBtn = findSearchEntry(homeNow)
+            ?: throw CmdError("no_search", "首页未找到「$chat」且未定位到顶部搜索入口")
+        if (!searchBtn.isEditable) {
+            if (!click(searchBtn)) throw CmdError("click_failed", "点击顶部搜索按钮失败")
+            humanPause(600, 950)
+        }
+        val box = waitFor(3_500) {
+            appRoots().firstOrNull { it.packageName?.toString() == targetPkg }?.let { findEditable(it) }
+        } ?: throw CmdError("no_search", "点击搜索后未出现搜索输入框")
+
+        box.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        humanPause(250, 450)
+        if (!box.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, chat) }
+            )
+        ) {
+            throw CmdError("set_text_failed", "向搜索框填入群名失败")
+        }
+
+        var finalPick: ChatSearchMatch.PickOutcome = ChatSearchMatch.PickOutcome.NotFound
+        var finalNodes: List<AccessibilityNodeInfo> = emptyList()
+        var stableHits = 0
+        var prevOutcome: ChatSearchMatch.PickOutcome? = null
+        repeat(15) {
+            Thread.sleep(320)
+            val cur = appRoots().firstOrNull { it.packageName?.toString() == targetPkg } ?: return@repeat
+            val (items, nodes) = collectRows(cur)
+            val outcome = ChatSearchMatch.pick(items, chat, expectedGroup, minTop = minRowTop)
+            finalPick = outcome
+            finalNodes = nodes
+            if (outcome == prevOutcome && outcome !is ChatSearchMatch.PickOutcome.NotFound) {
+                stableHits++
+                if (stableHits >= 2) return@repeat
+            } else {
+                stableHits = 0
+                prevOutcome = outcome
+            }
+        }
+
+        return when (val res = finalPick) {
+            is ChatSearchMatch.PickOutcome.Unique -> clickAndVerify(finalNodes[res.index])
+            is ChatSearchMatch.PickOutcome.Ambiguous -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                throw CmdError("chat_ambiguous", "搜索到 ${res.count} 个同名会话「$chat」，存在误投风险，已停止")
+            }
+            ChatSearchMatch.PickOutcome.NotFound -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                throw CmdError("chat_not_found", "搜索未找到精确匹配的「$chat」（expectedGroup=$expectedGroup），已停止")
+            }
+        }
     }
 
     fun readScreen(): JSONObject {
