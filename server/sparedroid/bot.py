@@ -485,6 +485,54 @@ class Bot:
             raise ValueError(f"not an image file name: {src.name}")
         return self.send_file(chat, src, caption=caption, ttl_s=ttl_s)
 
+    def send_chat_media(
+        self,
+        chat: str,
+        path: Path | str,
+        *,
+        is_group: bool,
+        caption: str = "",
+        filename: str = "",
+        ttl_s: int = 1800,
+    ) -> str:
+        """Stage a verified image/file and enqueue an in-chat ``send_media`` command."""
+        src = Path(path)
+        name = filename or src.name
+        feat = for_file(name)
+        self._need(feat)
+        kind = "image" if feat == "images" else "file"
+        data = src.read_bytes()
+        cid = uuid.uuid4().hex
+        files = self.cfg.data_dir / "files"
+        files.mkdir(parents=True, exist_ok=True)
+        dest = files / cid
+        shutil.copyfile(src, dest)
+        with self.lock:
+            self.store.enqueue(
+                "send_media",
+                {
+                    "chat": chat,
+                    "is_group": bool(is_group),
+                    "app": self._app_for(chat),
+                    "kind": kind,
+                    "path": f"files/{cid}",
+                    "filename": name,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "caption": caption,
+                    "send_label": self.cfg.send_label,
+                },
+                ttl_s=ttl_s,
+                command_id=cid,
+                context={
+                    "purpose": "send_media",
+                    "file": str(dest.resolve()),
+                    "filename": name,
+                    "kind": kind,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                },
+            )
+        return cid
+
     def _save_screenshot(self, command_id: str, shot: dict) -> str:
         """Screenshots may show private content: keep only the newest 50."""
         import base64
@@ -498,12 +546,17 @@ class Bot:
         return str(path.resolve())
 
     def file(self, command_id: str) -> bytes | None:
-        """Bytes for a share_file command the phone has fetched and that has not expired."""
+        """Bytes for a share_file/send_media command the phone has fetched and that has not expired."""
         if not command_id.isalnum():
             return None
         with self.lock:
             cmd = self.store.command(command_id)
-        if cmd is None or cmd["type"] != "share_file" or cmd["state"] != "sent" or cmd["expires_at"] < time.time():
+        if (
+            cmd is None
+            or cmd["type"] not in ("share_file", "send_media")
+            or cmd["state"] != "sent"
+            or cmd["expires_at"] < time.time()
+        ):
             return None
         path = Path(cmd["context"].get("file", "")).resolve()
         if path.parent != (self.cfg.data_dir / "files").resolve() or not path.is_file():
@@ -541,8 +594,8 @@ class Bot:
                 self.alert(f"**SpareDroid**: could not read 「{cmd['args'].get('chat')}」 after "
                            f"{cmd['context'].get('sender', 'someone')} mentioned the bot ({why}).")
             return
-        what = {"share_file": "a file", "reply_quote": "a reply", "send_text": "a message",
-                "quick_reply": "an auto-reply"}.get(cmd["type"], cmd["type"])
+        what = {"share_file": "a file", "send_media": "an attachment", "reply_quote": "a reply",
+                "send_text": "a message", "quick_reply": "an auto-reply"}.get(cmd["type"], cmd["type"])
         self.alert(f"**SpareDroid**: {what} for 「{cmd['args'].get('chat')}」 did not go out ({why}). "
                    f"Please check the group and send it by hand if needed.\n> {cmd['args'].get('text', cmd['args'].get('filename', ''))[:200]}")
 

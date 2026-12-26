@@ -240,6 +240,137 @@ class BotAccessibilityService : AccessibilityService() {
         humanPause(2_500, 5_500)
     }
 
+    /**
+     * 在已核验并锁定 [expectedWindowId] 的微信聊天窗口内，通过底部「+ → 相册 / 文件」发送图片或文档。
+     * - 避免外部 ACTION_SEND「选择聊天」同名误投风险；
+     * - 点击「+」前与最终点击「发送」前均做受控应用/窗口/标题复核；
+     * - 任何一步不明确立即返回并抛错，绝不猜测或重试。
+     */
+    fun sendChatMedia(
+        expectedChat: String,
+        expectedGroup: Boolean?,
+        expectedWindowId: Int,
+        kind: String,
+        stagedDisplayName: String,
+        sendLabel: String = "发送",
+    ) {
+        fun verifyPinnedChat(): AccessibilityNodeInfo {
+            val r = appRoots().firstOrNull {
+                it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+            } ?: throw CmdError("target_changed", "发送附件前聊天窗口或标题已变化，已停止")
+            return r
+        }
+
+        humanPause(800, 1_500)
+        val root = verifyPinnedChat()
+        val m = resources.displayMetrics
+        val composerMinTop = (m.heightPixels * 0.72).toInt()
+        val rect = Rect()
+
+        // Find the bottom-right "+" (更多功能) composer button.
+        var plusBtn: AccessibilityNodeInfo? = null
+        TreeDumper.walk(root) { n ->
+            if (plusBtn != null || !n.isVisibleToUser || n.isEditable) return@walk
+            val desc = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+            n.getBoundsInScreen(rect)
+            if (rect.top >= composerMinTop && (
+                    desc == "更多功能按钮" || desc == "更多功能" ||
+                        desc == "More function buttons" || desc == "Attach" ||
+                        desc.contains("更多功能")
+                )
+            ) {
+                plusBtn = n
+            }
+        }
+        val plus = plusBtn ?: throw CmdError("no_plus_button", "聊天底栏没找到「+」更多功能按钮")
+        if (!click(plus)) throw CmdError("click_failed", "点击聊天底栏「+」失败")
+        humanPause(600, 1_000)
+
+        if (kind == "image") {
+            val albumBtn = waitFor(3_000) {
+                findInAllWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    t == "相册" || t == "Album" || t == "Photos"
+                }
+            } ?: throw CmdError("no_album_entry", "更多功能面板没找到「相册」入口")
+            if (!click(albumBtn)) throw CmdError("click_failed", "点击「相册」失败")
+            humanPause(1_000, 1_500)
+
+            // Wait for WeChat gallery grid and pick the newest (top-left) staged thumbnail.
+            val pickedNode = waitFor(4_000) {
+                val r = appRoot() ?: return@waitFor null
+                var best: AccessibilityNodeInfo? = null
+                var bestScore = Long.MAX_VALUE
+                val br = Rect()
+                TreeDumper.walk(r) { n ->
+                    if (!n.isVisibleToUser) return@walk
+                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                    n.getBoundsInScreen(br)
+                    val isCheckbox = (desc.contains("未选中") || desc.contains("选择") ||
+                        n.className?.toString()?.endsWith("CheckBox") == true) &&
+                        br.top in (m.heightPixels * 0.10).toInt()..(m.heightPixels * 0.55).toInt()
+                    if (isCheckbox) {
+                        val score = br.top.toLong() * 10_000L + br.left.toLong()
+                        if (score < bestScore) { best = n; bestScore = score }
+                    }
+                }
+                best
+            } ?: throw CmdError("no_gallery_item", "相册中未定位到新暂存图片的勾选框，已停止")
+            if (!click(pickedNode)) throw CmdError("click_failed", "勾选新暂存图片失败")
+            humanPause(600, 1_000)
+        } else {
+            val fileBtn = waitFor(3_000) {
+                findInAllWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    t == "文件" || t == "File" || t == "Files"
+                }
+            } ?: throw CmdError("no_file_entry", "更多功能面板没找到「文件」入口")
+            if (!click(fileBtn)) throw CmdError("click_failed", "点击「文件」失败")
+            humanPause(1_000, 1_500)
+
+            // Switch to phone storage / Downloads tab if present so newly staged file is visible.
+            findInAllWindows { n ->
+                val t = n.text?.toString()?.trim().orEmpty()
+                t == "手机文件" || t == "下载" || t == "Phone files" || t == "Downloads"
+            }?.let { tab ->
+                click(tab)
+                humanPause(700, 1_100)
+            }
+
+            // Locate the exact unique stagedDisplayName (never guess an unrelated file!).
+            val fileNode = waitFor(4_000) {
+                findInAllWindows { n ->
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    t == stagedDisplayName || t.contains(stagedDisplayName)
+                }
+            } ?: throw CmdError("staged_file_not_found", "文件选择器里未找到精确暂存文件「$stagedDisplayName」，已停止")
+            if (!click(fileNode)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
+            humanPause(600, 1_000)
+        }
+
+        // Re-verify foreground is still a controlled chat app before tapping Send.
+        val liveRoot = appRoot() ?: throw CmdError("not_target_app", "点击发送前已离开微信，已停止")
+        if (liveRoot.packageName?.toString() !in cfg.apps) {
+            throw CmdError("target_changed", "发送前前台应用变化，已停止")
+        }
+        val sendBtn = waitFor(3_000) {
+            findInAllWindows { n ->
+                val t = n.text?.toString()?.trim().orEmpty()
+                t == sendLabel || t.startsWith("$sendLabel(") || t.startsWith("$sendLabel（") ||
+                    t == "Send" || t.startsWith("Send(")
+            }
+        } ?: throw CmdError("no_send_button", "选择附件后未找到「$sendLabel」按钮，已停止")
+        if (!click(sendBtn)) throw CmdError("click_failed", "点击附件「$sendLabel」失败")
+
+        // Verify we returned to the exact pinned chat window.
+        waitFor(5_000) {
+            appRoots().firstOrNull {
+                it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+            }
+        } ?: throw CmdError("send_unconfirmed", "点击发送附件后未确认回到原聊天窗口，请人工核对，绝不重试")
+        humanPause(2_000, 4_000)
+    }
+
     fun goHome() {
         performGlobalAction(GLOBAL_ACTION_HOME)
     }

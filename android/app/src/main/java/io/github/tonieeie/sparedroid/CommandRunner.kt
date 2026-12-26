@@ -91,6 +91,51 @@ object CommandRunner {
         dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
+    /** Stage downloaded bytes into MediaStore (Pictures/SpareDroid or Download/SpareDroid) for WeChat's picker. */
+    private fun stageIntoMediaStore(
+        ctx: Context,
+        kind: String,
+        displayName: String,
+        mime: String,
+        sourceFile: java.io.File,
+    ): android.net.Uri {
+        val resolver = ctx.contentResolver
+        val isImage = kind == "image"
+        val collection = if (isImage) {
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        } else {
+            android.provider.MediaStore.Files.getContentUri("external")
+        }
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val rel = if (isImage) "Pictures/SpareDroid" else "Download/SpareDroid"
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, rel)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(collection, values)
+            ?: throw CmdError("stage_failed", "无法将附件写入系统媒体库")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw CmdError("stage_failed", "打开媒体库输出流失败")
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val done = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+            }
+            return uri
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+    }
+
     private fun run(ctx: Context, cmd: JSONObject, blocked: Boolean) {
         val id = cmd.optString("id")
         val type = cmd.optString("type")
@@ -140,7 +185,7 @@ object CommandRunner {
             if (svc == null) throw CmdError("a11y_off", "无障碍服务没开，无法操作手机界面")
 
             // 要动界面的指令：先确保屏幕亮着（黑屏时读得到界面、但填不了字）
-            if (type in setOf("send_text", "reply_quote", "share_file", "snapshot", "capture_media", "run") && "wake_screen" in cfg.features) {
+            if (type in setOf("send_text", "reply_quote", "share_file", "send_media", "snapshot", "capture_media", "run") && "wake_screen" in cfg.features) {
                 result.put("woke_screen", svc.wakeScreen())
             }
 
@@ -239,6 +284,71 @@ object CommandRunner {
                         result.put("delivery_stage", "manual_confirmation_unverified")
                     } else result.put("share", detail)
                 }
+                "send_media" -> {
+                    val spec = try {
+                        SendMediaContract.validate(
+                            chat = args.getString("chat"),
+                            kind = args.getString("kind"),
+                            path = args.getString("path"),
+                            filename = args.getString("filename"),
+                            sha256 = args.getString("sha256"),
+                            caption = args.optString("caption"),
+                            expiresAtMs = expiresAt,
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        throw CmdError("invalid_send_media", e.message ?: "invalid_send_media")
+                    }
+                    if (!SendMediaContract.claim(ctx.filesDir, id)) {
+                        throw CmdError("already_claimed", "该附件发送指令已登记处理，禁止重发")
+                    }
+                    val tmpDir = java.io.File(ctx.cacheDir, "send_media_tmp").apply { mkdirs() }
+                    val localFile = java.io.File(tmpDir, "${id}_${spec.filename}")
+                    var stagedUri: android.net.Uri? = null
+                    try {
+                        Http.download(
+                            "${cfg.endpoint}/${spec.path}",
+                            cfg.token,
+                            localFile,
+                            SendMediaContract.MAX_BYTES.toLong(),
+                        )
+                        val actualSha = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(localFile.readBytes()).joinToString("") { "%02x".format(it) }
+                        if (actualSha != spec.sha256) {
+                            throw CmdError("hash_mismatch", "下载附件 SHA-256 不一致，已中止发送")
+                        }
+                        val displayName = SendMediaContract.stagedDisplayName(id, spec.filename)
+                        val mime = AttachmentTypes.mimeOf(spec.filename)
+                        stagedUri = stageIntoMediaStore(ctx, spec.kind, displayName, mime, localFile)
+                        Thread.sleep(600)
+
+                        touchedUi = true
+                        val winId = svc.openChat(spec.chat, args.optString("app"), expectedGroup)
+                        svc.sendChatMedia(
+                            expectedChat = spec.chat,
+                            expectedGroup = expectedGroup,
+                            expectedWindowId = winId,
+                            kind = spec.kind,
+                            stagedDisplayName = displayName,
+                            sendLabel = args.optString("send_label", "发送"),
+                        )
+                        if (spec.caption.isNotBlank()) {
+                            svc.sendText(
+                                spec.caption,
+                                args.optString("send_label", "发送"),
+                                expectedChat = spec.chat,
+                                expectedGroup = expectedGroup,
+                                expectedWindowId = winId,
+                            )
+                        }
+                        result.put("chat", spec.chat)
+                        result.put("kind", spec.kind)
+                        result.put("filename", spec.filename)
+                        result.put("method", "in_chat_send_media")
+                    } finally {
+                        stagedUri?.let { uri -> runCatching { ctx.contentResolver.delete(uri, null, null) } }
+                        runCatching { localFile.delete() }
+                    }
+                }
                 "snapshot" -> {
                     val chat = args.getString("chat")
                     touchedUi = true
@@ -330,7 +440,7 @@ object CommandRunner {
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
             if (touchedUi && args.optBoolean("return_home", true)) {
                 runCatching {
-                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "snapshot", "capture_media")) {
+                    if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "send_media", "snapshot", "capture_media")) {
                         svc?.back()
                         Thread.sleep(ThreadLocalRandom.current().nextLong(1_400, 2_801))
                     }
