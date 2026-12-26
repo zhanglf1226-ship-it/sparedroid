@@ -357,3 +357,19 @@ def test_capture_media_passes_media_items_and_strips_base64_from_command_brief(m
     assert len(seen) == 1
     assert seen[0].body == "[图片]"
     assert seen[0].media_items == tuple(sample_media)
+
+
+def test_send_chat_media_serves_bytes_only_after_phone_fetches_command(make_bot, tmp_path):
+    bot, _ = make_bot(apps=(WECHAT,))
+    img = tmp_path / "chart.png"
+    payload = b"\x89PNG\r\n\x1a\nfake-png-bytes"
+    img.write_bytes(payload)
+    cid = bot.send_chat_media(CHAT, img, is_group=True, caption="Q1趋势")
+    assert bot.file(cid) is None  # not yet fetched by phone
+    [cmd] = bot.commands()
+    assert cmd["id"] == cid
+    assert cmd["type"] == "send_media"
+    assert cmd["args"]["is_group"] is True
+    assert cmd["args"]["kind"] == "image"
+    assert cmd["args"]["path"] == f"files/{cid}"
+    assert bot.file(cid) == payload
