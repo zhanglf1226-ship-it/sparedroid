@@ -255,11 +255,14 @@ class Bot:
                 screenshot=brief.get("screenshot", "")))
             return
         if ok and cmd["type"] == "snapshot":
+            raw_is_group = cmd["args"].get("is_group")
+            verified_is_group = raw_is_group if isinstance(raw_is_group, bool) else None
             self._on_snapshot(
                 cmd["args"]["chat"],
                 p.get("screen") or {},
                 cmd["context"],
                 media_items=p.get("media_items") if isinstance(p.get("media_items"), list) else (),
+                is_group=verified_is_group,
             )
         elif not ok:
             if p.get("screen_on_error"):
@@ -272,6 +275,7 @@ class Bot:
         screen: dict,
         ctx: dict,
         media_items: list[dict] | tuple[dict, ...] = (),
+        is_group: bool | None = None,
     ) -> None:
         texts = [n.get("text") for n in screen.get("nodes") or [] if n.get("text")]
         text = find_trigger_message(texts, ctx.get("content", ""))
@@ -292,6 +296,7 @@ class Bot:
             mention_first=mention_first,
             app=ctx.get("app", WECOM),
             media_items=tuple(item for item in media_items if isinstance(item, dict)),
+            is_group=is_group,
         )
         try:
             out = self.handler(msg, self)
