@@ -17,6 +17,8 @@ import java.util.UUID
 class EventQueue private constructor(ctx: Context) :
     SQLiteOpenHelper(ctx.applicationContext, "outbox.db", null, 1) {
 
+    private val blobDir = java.io.File(ctx.applicationContext.filesDir, "outbox_blobs").apply { mkdirs() }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE outbox (" +
@@ -31,17 +33,24 @@ class EventQueue private constructor(ctx: Context) :
 
     fun enqueue(type: String, payload: JSONObject, deviceId: String) {
         val now = System.currentTimeMillis()
+        val eventId = UUID.randomUUID().toString()
         val body = JSONObject().apply {
-            put("event_id", UUID.randomUUID().toString())
+            put("event_id", eventId)
             put("type", type)
             put("device_id", deviceId)
             put("created_at", now)
             put("payload", payload)
         }
+        val raw = body.toString()
+        val stored = if (raw.length > BLOB_THRESHOLD_CHARS) {
+            val file = java.io.File(blobDir, "$eventId.json")
+            file.writeText(raw, Charsets.UTF_8)
+            "@blob:$eventId"
+        } else raw
         synchronized(this) {
             writableDatabase.insert("outbox", null, ContentValues().apply {
                 put("type", type)
-                put("body", body.toString())
+                put("body", stored)
                 put("created_at", now)
             })
             trim()
@@ -49,23 +58,46 @@ class EventQueue private constructor(ctx: Context) :
         Uploader.wake()
     }
 
-    /** 最早的一批，按入队顺序。 */
+    /** 最早的一批，按入队顺序。大体积事件（如 PDF 附件）单独成批上传避免内存峰值。 */
     fun peek(limit: Int): List<Pair<Long, JSONObject>> = synchronized(this) {
         readableDatabase.rawQuery(
             "SELECT id, body FROM outbox ORDER BY id LIMIT ?", arrayOf(limit.toString())
         ).use { c ->
-            buildList {
-                while (c.moveToNext()) add(c.getLong(0) to JSONObject(c.getString(1)))
+            val out = mutableListOf<Pair<Long, JSONObject>>()
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val stored = c.getString(1)
+                if (stored.startsWith("@blob:")) {
+                    if (out.isNotEmpty()) break
+                    val eventId = stored.removePrefix("@blob:")
+                    val file = java.io.File(blobDir, "$eventId.json")
+                    if (file.isFile) {
+                        out.add(id to JSONObject(file.readText(Charsets.UTF_8)))
+                    }
+                    break
+                } else {
+                    out.add(id to JSONObject(stored))
+                }
             }
+            out
         }
     }
 
     fun delete(ids: List<Long>) {
         if (ids.isEmpty()) return
         synchronized(this) {
-            writableDatabase.execSQL(
-                "DELETE FROM outbox WHERE id IN (${ids.joinToString(",")})"
-            )
+            val idList = ids.joinToString(",")
+            readableDatabase.rawQuery(
+                "SELECT body FROM outbox WHERE id IN ($idList)", null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val s = c.getString(0)
+                    if (s.startsWith("@blob:")) {
+                        java.io.File(blobDir, "${s.removePrefix("@blob:")}.json").delete()
+                    }
+                }
+            }
+            writableDatabase.execSQL("DELETE FROM outbox WHERE id IN ($idList)")
         }
     }
 
@@ -98,6 +130,7 @@ class EventQueue private constructor(ctx: Context) :
 
     companion object {
         private const val MAX_ROWS = 20000
+        private const val BLOB_THRESHOLD_CHARS = 900_000
 
         @Volatile private var instance: EventQueue? = null
         fun get(ctx: Context): EventQueue =

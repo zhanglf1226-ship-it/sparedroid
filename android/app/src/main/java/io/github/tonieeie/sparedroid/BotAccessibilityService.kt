@@ -1092,22 +1092,40 @@ class BotAccessibilityService : AccessibilityService() {
             val cx = (cand.left + cand.right) / 2
             val cy = (cand.top + cand.bottom) / 2
             if (runCatching { tapAt(cx, cy) }.isFailure) continue
-            humanPause(1_000, 1_400)
 
-            // Trigger download inside WeChat preview if the file is not yet cached locally.
+            // Wait for WeChat's document preview (AppAttachNewDownloadUI) slide-in transition to settle.
+            waitFor(4_500) {
+                val r = appRoot() ?: return@waitFor null
+                if (r.windowId != expectedWindowId) return@waitFor true
+                findInAllWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    t == "查看原文件" || t == "用其他应用打开" || t == "下载" || t.startsWith("文件大小")
+                }?.let { true }
+            }
+            humanPause(900, 1_300)
+
+            // Trigger download/open inside WeChat preview if the file is not yet cached locally.
             findInAllWindows { n ->
-                val t = n.text?.toString()?.trim()
-                t == "下载" || t == "继续下载" || t == "Download"
+                val t = n.text?.toString()?.trim().orEmpty()
+                t == "查看原文件" || t == "下载" || t == "继续下载" ||
+                    t == "Download" || t == "View Original File"
             }?.let { dlBtn ->
                 if (click(dlBtn)) {
-                    waitFor(15_000) {
-                        val stillDownloading = findInAllWindows { n ->
-                            val t = n.text?.toString()?.trim().orEmpty()
-                            t == "下载" || t.contains("下载中") || t.contains("取消下载")
+                    humanPause(800, 1_200)
+                    waitFor(25_000) {
+                        val directOpen = findInAllWindows { n ->
+                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                            t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
                         }
-                        if (stillDownloading == null) true else null
+                        if (directOpen != null) return@waitFor true
+                        val stillBusy = findInAllWindows { n ->
+                            val t = n.text?.toString()?.trim().orEmpty()
+                            t == "查看原文件" || t == "下载" || t.contains("下载中") ||
+                                t.contains("正在下载") || t.contains("取消下载")
+                        }
+                        if (stillBusy == null) true else null
                     }
-                    humanPause(500, 800)
+                    humanPause(800, 1_200)
                 }
             }
 
@@ -1116,41 +1134,48 @@ class BotAccessibilityService : AccessibilityService() {
                 chat = expectedChat,
                 isGroup = expectedGroup == true,
                 expectedFilename = cand.label,
-                ttlMs = 15_000L,
+                ttlMs = 20_000L,
             )
             try {
-                // Tap top-right menu ("更多" / "更多信息" / "...") -> "用其他应用打开" -> SpareDroid.
-                val moreBtn = findInAllWindows { n ->
-                    val t = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
-                    t == "更多" || t == "更多信息" || t == "More" || t == "…"
+                // First look for a direct "用其他应用打开" button on the landing card;
+                // otherwise open top-right menu ("更多"/"更多信息"/"…") -> "用其他应用打开".
+                var openOther = findInAllWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
                 }
-                if (moreBtn != null && click(moreBtn)) {
-                    humanPause(500, 800)
-                    val openOther = waitFor(2_500) {
-                        findInAllWindows { n ->
-                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                            t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
-                        }
+                if (openOther == null) {
+                    val moreBtn = findInAllWindows { n ->
+                        val t = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+                        t == "更多" || t == "更多信息" || t == "More" || t == "…" || t == "菜单"
                     }
-                    if (openOther != null && click(openOther)) {
-                        humanPause(600, 1_000)
-                        val pickTarget = waitFor(3_000) {
-                            findAnyWindowNode { n ->
+                    if (moreBtn != null && click(moreBtn)) {
+                        humanPause(600, 900)
+                        openOther = waitFor(3_000) {
+                            findInAllWindows { n ->
                                 val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                                t == "保存到 SpareDroid" || t == "SpareDroid"
+                                t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
                             }
                         }
-                        if (pickTarget != null) {
-                            click(pickTarget)
-                            // Handle Android chooser "仅此一次" if shown.
-                            waitFor(1_500) {
-                                findAnyWindowNode { n ->
-                                    val t = n.text?.toString()?.trim().orEmpty()
-                                    t == "仅此一次" || t == "Just once"
-                                }
-                            }?.let { click(it) }
-                            capturedDoc = ticket.await(8_000L)
+                    }
+                }
+                if (openOther != null && click(openOther)) {
+                    humanPause(700, 1_100)
+                    val pickTarget = waitFor(4_000) {
+                        findAnyWindowNode { n ->
+                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                            t == "保存到 SpareDroid" || t == "SpareDroid"
                         }
+                    }
+                    if (pickTarget != null) {
+                        click(pickTarget)
+                        // Handle Android chooser "仅此一次" if shown.
+                        waitFor(1_800) {
+                            findAnyWindowNode { n ->
+                                val t = n.text?.toString()?.trim().orEmpty()
+                                t == "仅此一次" || t == "Just once"
+                            }
+                        }?.let { click(it) }
+                        capturedDoc = ticket.await(8_000L)
                     }
                 }
             } finally {

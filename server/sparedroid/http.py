@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from .bot import Bot
 
 log = logging.getLogger("sparedroid")
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = 24 * 1024 * 1024
 
 
 def make_handler(bot: Bot, prefix: str = "") -> type[BaseHTTPRequestHandler]:
