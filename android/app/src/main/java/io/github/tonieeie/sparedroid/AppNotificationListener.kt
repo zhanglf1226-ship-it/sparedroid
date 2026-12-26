@@ -79,7 +79,8 @@ class AppNotificationListener : NotificationListenerService() {
                 group, sbn.postTime)
         }
         if (chat != null && n.contentIntent != null) {
-            ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName, group)
+            val registryGroup = group ?: if (mentioned) true else null
+            ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName, registryGroup)
         }
 
         val payload = JSONObject().apply {

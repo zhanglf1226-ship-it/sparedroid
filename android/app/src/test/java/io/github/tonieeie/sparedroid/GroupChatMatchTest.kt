@@ -32,4 +32,15 @@ class GroupChatMatchTest {
         assertFalse(dmHeaderRejectsGroup(listOf("Felix")))
         assertFalse(dmHeaderRejectsGroup(emptyList()))
     }
+
+    @Test fun chatRegistryRejectsContradictoryGroupAndDmTypes() {
+        assertTrue(ChatRegistry.entryMatches(true, true))
+        assertTrue(ChatRegistry.entryMatches(false, false))
+        assertTrue(ChatRegistry.entryMatches(null, true))
+        assertTrue(ChatRegistry.entryMatches(null, false))
+        assertTrue(ChatRegistry.entryMatches(true, null))
+        assertTrue(ChatRegistry.entryMatches(false, null))
+        assertFalse(ChatRegistry.entryMatches(false, true))
+        assertFalse(ChatRegistry.entryMatches(true, false))
+    }
 }

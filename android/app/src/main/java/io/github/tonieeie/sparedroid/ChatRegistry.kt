@@ -52,15 +52,21 @@ object ChatRegistry {
         }
     }
 
+    /** 校验已缓存入口的会话类型是否与期望兼容：禁止已知群聊与已知私聊互相串投。 */
+    internal fun entryMatches(entryIsGroup: Boolean?, expectedGroup: Boolean?): Boolean =
+        expectedGroup == null || entryIsGroup == null || entryIsGroup == expectedGroup
+
     /**
-     * 给了 [app] 就只认那个应用里的会话；给了 [expectedGroup] 就严格只认对应类型（群聊或单聊），
-     * 避免同名群聊与私聊互相串投。
+     * 给了 [app] 就只认那个应用里的会话；给了 [expectedGroup] 就优先取对应类型槽位，
+     * 绝不返回矛盾类型（如群回复绝不取已知私聊入口），若系统未上报类型（null）则交由打开后的顶栏核验把关。
      */
     fun get(chat: String, app: String? = null, expectedGroup: Boolean? = null): Entry? = synchronized(map) {
         if (expectedGroup != null) {
-            val hit = if (app.isNullOrEmpty()) map[typedKey(chat, "", expectedGroup)]
-                      else map[typedKey(chat, app, expectedGroup)]
-            return@synchronized hit?.takeIf { it.isGroup == expectedGroup }
+            val typed = if (app.isNullOrEmpty()) map[typedKey(chat, "", expectedGroup)]
+                        else map[typedKey(chat, app, expectedGroup)]
+            if (typed != null && typed.isGroup == expectedGroup) return@synchronized typed
+            val fallback = if (app.isNullOrEmpty()) map[chat] else map["$app$SEP$chat"]
+            return@synchronized fallback?.takeIf { entryMatches(it.isGroup, expectedGroup) }
         }
         if (app.isNullOrEmpty()) map[chat] else map["$app$SEP$chat"]
     }
