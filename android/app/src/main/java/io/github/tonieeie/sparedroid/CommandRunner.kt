@@ -432,7 +432,12 @@ object CommandRunner {
         } catch (e: CmdError) {
             result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
             // 失败时顺手带上当前界面，服务器那边能看出卡在哪
-            if (!privateShare) runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
+            if (!privateShare) {
+                runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
+                if (e.code == "staged_file_not_found") {
+                    runCatching { svc?.dumpTree() }.getOrNull()?.let { result.put("dump", it) }
+                }
+            }
         } catch (e: Throwable) {
             result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
         } finally {
