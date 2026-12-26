@@ -213,13 +213,20 @@ class Bot:
         if self.cfg.capture_media and "media_context" in self.cfg.features:
             recent_media = (time.monotonic() - self._recent_media_at.get(chat, -9999.0)) <= 120.0
             lowered = content.casefold()
-            hinted = any(
+            img_hinted = any(
                 kw in lowered
                 for kw in ("图", "截图", "照片", "图片", "这张", "上面", "看下", "看看", "ocr", "表格")
             )
-            if recent_media or hinted:
+            doc_hinted = any(
+                kw in lowered
+                for kw in ("文档", "文件", "pdf", "word", "excel", "合同", "研报", "附件", "总结", "docx", "xlsx")
+            )
+            if recent_media or img_hinted:
                 snap_args["capture_images"] = True
                 snap_args["max_images"] = self.cfg.max_media_per_turn
+            if recent_media or doc_hinted:
+                snap_args["capture_documents"] = True
+                snap_args["max_documents"] = self.cfg.max_media_per_turn
         self.store.enqueue("snapshot", snap_args, ttl_s=READ_TTL_S,
                            context={"purpose": "read", "sender": sender, "content": content, "app": app})
 
