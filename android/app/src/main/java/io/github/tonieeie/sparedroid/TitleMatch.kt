@@ -3,9 +3,35 @@ package io.github.tonieeie.sparedroid
 /** 标题被截短后，剩下的开头至少这么多个字才认；太短的开头容易认错同前缀的群。 */
 const val MIN_TITLE_PREFIX = 8
 
-private val MEMBER_COUNT = Regex("""\s*[(（]\d+[)）]$""")
+private val MEMBER_COUNT = Regex("""\s*[(（](\d+)[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
+
+/** 标题末尾是否带有群人数后缀（如 "(8)" 或 "（12）"，且人数 >= 2）。 */
+fun hasGroupMemberCount(title: String): Boolean {
+    val count = MEMBER_COUNT.find(title.trim())?.groupValues?.get(1)?.toIntOrNull() ?: return false
+    return count >= 2
+}
+
+/**
+ * 群聊顶栏硬核验：必须存在与 [chat] 匹配的顶栏标题，且在微信群聊下必须带群人数后缀 "(N)"，
+ * 绝不退化为 1:1 单聊的左侧头像匹配，防止同名私聊误收群聊回复。
+ */
+fun groupHeaderMatches(
+    headerTexts: List<String>,
+    chat: String,
+    requireMemberCount: Boolean = true,
+): Boolean {
+    if (chat.isBlank() || headerTexts.isEmpty()) return false
+    return headerTexts.any { raw ->
+        val t = raw.trim()
+        t.isNotEmpty() && titleNameMatches(t, chat) && (!requireMemberCount || hasGroupMemberCount(t))
+    }
+}
+
+/** 顶栏出现群人数后缀 "(N)"（N >= 2）说明当前页是群聊，不得按 1:1 私聊放行。 */
+fun dmHeaderRejectsGroup(headerTexts: List<String>): Boolean =
+    headerTexts.any { hasGroupMemberCount(it) }
 
 /**
  * 聊天界面标题栏的一行字是不是会话 [chat]。纯函数，不碰界面，方便单独测。

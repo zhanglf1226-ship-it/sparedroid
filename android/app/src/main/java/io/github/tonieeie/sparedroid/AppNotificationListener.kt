@@ -78,7 +78,9 @@ class AppNotificationListener : NotificationListenerService() {
             PrivateShare.notices.record(cfg.mediaOwner, chat, n.contentIntent?.creatorPackage,
                 group, sbn.postTime)
         }
-        if (chat != null && n.contentIntent != null) ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName)
+        if (chat != null && n.contentIntent != null) {
+            ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName, group)
+        }
 
         val payload = JSONObject().apply {
             put("key", sbn.key)
