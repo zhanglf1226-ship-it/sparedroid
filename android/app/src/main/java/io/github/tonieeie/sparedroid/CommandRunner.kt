@@ -448,6 +448,12 @@ object CommandRunner {
                     if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "send_media", "snapshot", "capture_media")) {
                         svc?.back()
                         Thread.sleep(ThreadLocalRandom.current().nextLong(1_400, 2_801))
+                    } else if (!result.optBoolean("ok") && type == "send_media") {
+                        // Dismiss file/gallery picker overlays so subsequent commands start cleanly.
+                        svc?.back()
+                        Thread.sleep(400)
+                        svc?.back()
+                        Thread.sleep(400)
                     }
                     // 前台待命开着就回自己的页面（防止被系统当成闲置后台杀掉），否则照旧回桌面
                     if (Config(ctx).standby) svc?.backToStandby() else svc?.goHome()
