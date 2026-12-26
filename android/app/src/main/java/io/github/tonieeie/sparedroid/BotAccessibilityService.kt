@@ -319,32 +319,80 @@ class BotAccessibilityService : AccessibilityService() {
             if (!click(pickedNode)) throw CmdError("click_failed", "勾选新暂存图片失败")
             humanPause(600, 1_000)
         } else {
-            val fileBtn = waitFor(3_000) {
+            fun findVisibleFileEntry(): AccessibilityNodeInfo? =
                 findInAllWindows { n ->
                     val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
                     t == "文件" || t == "File" || t == "Files"
                 }
-            } ?: throw CmdError("no_file_entry", "更多功能面板没找到「文件」入口")
-            if (!click(fileBtn)) throw CmdError("click_failed", "点击「文件」失败")
+
+            var fileBtn = findVisibleFileEntry()
+            var panelSwipes = 0
+            while (fileBtn == null && panelSwipes < 2) {
+                panelSwipes++
+                // "文件" lives on page 2 of WeChat's "+" panel; swipe left on the bottom panel.
+                val y = (m.heightPixels * 0.80).toInt()
+                swipe((m.widthPixels * 0.85).toInt(), y, (m.widthPixels * 0.15).toInt(), y, 280)
+                humanPause(500, 800)
+                fileBtn = findVisibleFileEntry()
+            }
+            val targetFileBtn = fileBtn ?: throw CmdError("no_file_entry", "更多功能面板翻页后仍没找到「文件」入口")
+            if (!click(targetFileBtn)) throw CmdError("click_failed", "点击「文件」失败")
             humanPause(1_000, 1_500)
 
             // Switch to phone storage / Downloads tab if present so newly staged file is visible.
             findInAllWindows { n ->
-                val t = n.text?.toString()?.trim().orEmpty()
-                t == "手机文件" || t == "下载" || t == "Phone files" || t == "Downloads"
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                t == "手机文件" || t == "手机存储" || t == "下载" || t == "Phone files" || t == "Downloads"
             }?.let { tab ->
                 click(tab)
-                humanPause(700, 1_100)
+                humanPause(800, 1_200)
             }
-
-            // Locate the exact unique stagedDisplayName (never guess an unrelated file!).
-            val fileNode = waitFor(4_000) {
+            // If a "Download" or "SpareDroid" subfolder is shown, enter it.
+            findInAllWindows { n ->
+                val t = n.text?.toString()?.trim().orEmpty()
+                t == "SpareDroid" || t == "Download" || t == "下载"
+            }?.let { folder ->
+                if (findInAllWindows { it.text?.toString()?.contains(stagedDisplayName) == true } == null) {
+                    click(folder)
+                    humanPause(700, 1_000)
+                }
+            }
+            // If WeChat's file picker has a "搜索" entry and the file isn't directly visible yet, search by exact stagedDisplayName.
+            var fileNode = waitFor(2_500) {
                 findInAllWindows { n ->
                     val t = n.text?.toString()?.trim().orEmpty()
                     t == stagedDisplayName || t.contains(stagedDisplayName)
                 }
-            } ?: throw CmdError("staged_file_not_found", "文件选择器里未找到精确暂存文件「$stagedDisplayName」，已停止")
-            if (!click(fileNode)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
+            }
+            if (fileNode == null) {
+                findInAllWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    n.isEditable || t == "搜索" || t.startsWith("搜索")
+                }?.let { searchBtn ->
+                    if (!searchBtn.isEditable) {
+                        click(searchBtn)
+                        humanPause(500, 800)
+                    }
+                    waitFor(2_500) { appRoot()?.let { findEditable(it) } }?.let { box ->
+                        box.performAction(
+                            AccessibilityNodeInfo.ACTION_SET_TEXT,
+                            Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, stagedDisplayName)
+                            }
+                        )
+                        humanPause(900, 1_300)
+                    }
+                }
+                fileNode = waitFor(3_500) {
+                    findInAllWindows { n ->
+                        val t = n.text?.toString()?.trim().orEmpty()
+                        !n.isEditable && (t == stagedDisplayName || t.contains(stagedDisplayName))
+                    }
+                }
+            }
+            val pickedFile = fileNode
+                ?: throw CmdError("staged_file_not_found", "文件选择器里未找到精确暂存文件「$stagedDisplayName」，已停止")
+            if (!click(pickedFile)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
             humanPause(600, 1_000)
         }
 
