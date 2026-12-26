@@ -366,28 +366,71 @@ class BotAccessibilityService : AccessibilityService() {
             if (!click(targetFileBtn)) throw CmdError("click_failed", "点击「文件」失败")
             humanPause(1_000, 1_500)
 
-            // WeChat 8.x ChooseFileUI opens on "聊天中的文件" by default with a bottom-left "展开" source switcher.
+            // WeChat 8.x FileSelectorUI opens on "聊天中的文件" by default.
+            // Never tap bottom-left "展开" (that opens the selected-files drawer).
+            // Instead, tap the top-bar source dropdown ("选择文件" / "聊天中的文件") to reveal "手机文件".
             if (findExactStagedNode() == null) {
-                findInAllWindows { n ->
-                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
-                    val txt = n.text?.toString()?.trim().orEmpty()
-                    desc == "展开" || desc == "Expand" || txt == "聊天中的文件"
-                }?.let { switcher ->
-                    if (click(switcher)) humanPause(700, 1_000)
-                }
-
-                // Switch source to phone local storage / system file picker.
                 val sourceLabels = setOf(
                     "手机文件", "手机存储", "本地文件", "所有文件", "设备文件", "其他文件",
-                    "文件管理", "下载", "Phone files", "Device files", "Local files", "Downloads",
+                    "文件管理", "手机", "Phone files", "Device files", "Local files", "Internal storage",
                 )
-                waitFor(2_500) {
-                    findInPickerWindows { n ->
+                var sourceBtn = findInPickerWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    t in sourceLabels
+                }
+                if (sourceBtn == null) {
+                    val topSwitcher = findInAllWindows { n ->
                         val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                        t in sourceLabels
+                        val r = Rect().also { n.getBoundsInScreen(it) }
+                        r.top < (m.heightPixels * 0.22).toInt() && (
+                            t == "聊天中的文件" || t == "微信文件" || t == "选择文件" ||
+                                t == "Chat files" || t == "Select file"
+                            )
                     }
-                }?.let { sourceBtn ->
-                    if (click(sourceBtn)) humanPause(1_000, 1_400)
+                    if (topSwitcher != null && click(topSwitcher)) {
+                        humanPause(700, 1_100)
+                        sourceBtn = waitFor(2_500) {
+                            findInPickerWindows { n ->
+                                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                                t in sourceLabels
+                            }
+                        }
+                    }
+                }
+                // Also try tapping top-bar clickable dropdown container if "选择文件" TextView wasn't the dropdown trigger.
+                if (sourceBtn == null) {
+                    val rootNow = appRoot()
+                    if (rootNow != null) {
+                        val headerDropdowns = mutableListOf<AccessibilityNodeInfo>()
+                        val r = Rect()
+                        TreeDumper.walk(rootNow) { n ->
+                            if (!n.isVisibleToUser || !n.isClickable) return@walk
+                            n.getBoundsInScreen(r)
+                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                            if (r.top in (m.heightPixels * 0.08).toInt()..(m.heightPixels * 0.18).toInt() &&
+                                r.left > (m.widthPixels * 0.20).toInt() &&
+                                r.right < (m.widthPixels * 0.85).toInt() &&
+                                t != "取消" && t != "Cancel"
+                            ) {
+                                headerDropdowns.add(n)
+                            }
+                        }
+                        headerDropdowns.firstOrNull()?.let { dd ->
+                            if (click(dd)) {
+                                humanPause(700, 1_100)
+                                sourceBtn = waitFor(2_000) {
+                                    findInPickerWindows { n ->
+                                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                                        t in sourceLabels
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val chosenSource = sourceBtn
+                if (chosenSource != null && click(chosenSource)) {
+                    humanPause(1_000, 1_400)
                 }
             }
 
@@ -432,10 +475,25 @@ class BotAccessibilityService : AccessibilityService() {
                 fileNode = waitFor(3_500) { findExactStagedNode() }
             }
             val pickedFile = fileNode
-                ?: throw CmdError(
-                    "staged_file_not_found",
-                    "文件选择器里未找到精确暂存文件「$stagedDisplayName」，当前屏：${describeForeground().take(180)}"
-                )
+                ?: run {
+                    val topNodes = mutableListOf<String>()
+                    appRoot()?.let { r ->
+                        val nr = Rect()
+                        TreeDumper.walk(r) { n ->
+                            if (!n.isVisibleToUser || topNodes.size >= 18) return@walk
+                            n.getBoundsInScreen(nr)
+                            if (nr.top < 450 && (n.isClickable || !n.text.isNullOrEmpty() || !n.contentDescription.isNullOrEmpty())) {
+                                val cls = n.className?.toString()?.substringAfterLast('.').orEmpty()
+                                val lbl = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                                topNodes.add("$cls[$lbl]@(${nr.left},${nr.top},${nr.right},${nr.bottom})")
+                            }
+                        }
+                    }
+                    throw CmdError(
+                        "staged_file_not_found",
+                        "文件选择器里未找到精确暂存文件「$stagedDisplayName」，top=${topNodes.joinToString(";").take(260)}"
+                    )
+                }
             if (!click(pickedFile)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
             humanPause(800, 1_200)
         }
