@@ -1071,12 +1071,25 @@ class BotAccessibilityService : AccessibilityService() {
 
         fun findAnyWindowNode(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
             val roots = buildList {
-                windows.forEach { it.root?.let(::add) }
-                rootInActiveWindow?.let(::add)
+                // Only inspect real application/chooser windows (never status bar / system UI / SpareDroid itself).
+                windows
+                    .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .sortedByDescending { it.isFocused || it.isActive }
+                    .forEach { it.root?.let(::add) }
+                rootInActiveWindow?.let { add(it) }
+            }.filter { r ->
+                val pkg = r.packageName?.toString().orEmpty()
+                pkg.isNotEmpty() && pkg != packageName && pkg != "com.android.systemui"
             }
+            val nr = Rect()
             for (r in roots) {
                 var hit: AccessibilityNodeInfo? = null
-                TreeDumper.walk(r) { n -> if (hit == null && n.isVisibleToUser && pred(n)) hit = n }
+                TreeDumper.walk(r) { n ->
+                    if (hit != null || !n.isVisibleToUser) return@walk
+                    n.getBoundsInScreen(nr)
+                    if (nr.isEmpty || nr.top < headerBottom) return@walk
+                    if (pred(n)) hit = n
+                }
                 if (hit != null) return hit
             }
             return null
@@ -1163,39 +1176,42 @@ class BotAccessibilityService : AccessibilityService() {
                     fun findSpareDroidTarget(): AccessibilityNodeInfo? =
                         findAnyWindowNode { n ->
                             val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                            t == "保存到 SpareDroid" || t == "SpareDroid" || t.contains("SpareDroid")
+                            t == "保存到 SpareDroid" || t == "SpareDroid"
                         }
 
-                    var pickTarget = findSpareDroidTarget()
-                    // WeChat's "更多打开方式" sheet lists many apps; scroll down up to 4 times to reveal SpareDroid.
-                    var scrollAttempt = 0
-                    while (pickTarget == null && scrollAttempt < 4) {
-                        scrollAttempt++
-                        val sx = m.widthPixels / 2
-                        val y1 = (m.heightPixels * 0.80).toInt()
-                        val y2 = (m.heightPixels * 0.38).toInt()
-                        val path = android.graphics.Path().apply {
-                            moveTo(sx.toFloat(), y1.toFloat())
-                            lineTo(sx.toFloat(), y2.toFloat())
+                    fun scrollChooserForward() {
+                        // Prefer native ACTION_SCROLL_FORWARD on the focused dialog list; fallback to swipe.
+                        val scrollable = findAnyWindowNode { it.isScrollable }
+                        if (scrollable == null || !scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                            val sx = m.widthPixels / 2
+                            val y1 = (m.heightPixels * 0.80).toInt()
+                            val y2 = (m.heightPixels * 0.38).toInt()
+                            val path = android.graphics.Path().apply {
+                                moveTo(sx.toFloat(), y1.toFloat())
+                                lineTo(sx.toFloat(), y2.toFloat())
+                            }
+                            val gesture = android.accessibilityservice.GestureDescription.Builder()
+                                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 320))
+                                .build()
+                            dispatchGesture(gesture, null, null)
                         }
-                        val gesture = android.accessibilityservice.GestureDescription.Builder()
-                            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 320))
-                            .build()
-                        dispatchGesture(gesture, null, null)
+                    }
+
+                    // On WeChat 8.x, "选择手机中的应用" jumps straight to the native Android app chooser.
+                    findAnyWindowNode { n ->
+                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                        t == "选择手机中的应用" || t.contains("选择手机中的应用")
+                    }?.let { sysBtn ->
+                        if (click(sysBtn)) humanPause(900, 1_300)
+                    }
+
+                    var pickTarget = findSpareDroidTarget()
+                    var scrollAttempt = 0
+                    while (pickTarget == null && scrollAttempt < 5) {
+                        scrollAttempt++
+                        scrollChooserForward()
                         humanPause(550, 800)
                         pickTarget = findSpareDroidTarget()
-                    }
-                    // Fallback: tap "选择手机中的应用" to open system Android chooser.
-                    if (pickTarget == null) {
-                        findAnyWindowNode { n ->
-                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                            t == "选择手机中的应用" || t.contains("选择手机中的应用")
-                        }?.let { sysBtn ->
-                            if (click(sysBtn)) {
-                                humanPause(800, 1_200)
-                                pickTarget = waitFor(3_000) { findSpareDroidTarget() }
-                            }
-                        }
                     }
                     val target = pickTarget
                     if (target != null) {
