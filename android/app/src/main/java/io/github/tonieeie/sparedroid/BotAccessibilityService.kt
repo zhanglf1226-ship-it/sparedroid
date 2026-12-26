@@ -319,6 +319,33 @@ class BotAccessibilityService : AccessibilityService() {
             if (!click(pickedNode)) throw CmdError("click_failed", "勾选新暂存图片失败")
             humanPause(600, 1_000)
         } else {
+            val allowedPickerPkgs = cfg.apps + setOf(
+                "com.google.android.documentsui",
+                "com.android.documentsui",
+                "com.android.externalstorage",
+            )
+            fun findInPickerWindows(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+                val roots = buildList {
+                    windows
+                        .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                        .sortedByDescending { it.isFocused || it.isActive }
+                        .forEach { it.root?.let(::add) }
+                    rootInActiveWindow?.let(::add)
+                }.filter { it.packageName?.toString() in allowedPickerPkgs }
+                for (r in roots) {
+                    var hit: AccessibilityNodeInfo? = null
+                    TreeDumper.walk(r) { n -> if (hit == null && n.isVisibleToUser && pred(n)) hit = n }
+                    if (hit != null) return hit
+                }
+                return null
+            }
+
+            fun findExactStagedNode(): AccessibilityNodeInfo? =
+                findInPickerWindows { n ->
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    !n.isEditable && (t == stagedDisplayName || t.contains(stagedDisplayName))
+                }
+
             fun findVisibleFileEntry(): AccessibilityNodeInfo? =
                 findInAllWindows { n ->
                     val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
@@ -339,76 +366,105 @@ class BotAccessibilityService : AccessibilityService() {
             if (!click(targetFileBtn)) throw CmdError("click_failed", "点击「文件」失败")
             humanPause(1_000, 1_500)
 
-            // Switch to phone storage / Downloads tab if present so newly staged file is visible.
-            findInAllWindows { n ->
-                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                t == "手机文件" || t == "手机存储" || t == "下载" || t == "Phone files" || t == "Downloads"
-            }?.let { tab ->
-                click(tab)
-                humanPause(800, 1_200)
-            }
-            // If a "Download" or "SpareDroid" subfolder is shown, enter it.
-            findInAllWindows { n ->
-                val t = n.text?.toString()?.trim().orEmpty()
-                t == "SpareDroid" || t == "Download" || t == "下载"
-            }?.let { folder ->
-                if (findInAllWindows { it.text?.toString()?.contains(stagedDisplayName) == true } == null) {
-                    click(folder)
-                    humanPause(700, 1_000)
+            // WeChat 8.x ChooseFileUI opens on "聊天中的文件" by default with a bottom-left "展开" source switcher.
+            if (findExactStagedNode() == null) {
+                findInAllWindows { n ->
+                    val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                    val txt = n.text?.toString()?.trim().orEmpty()
+                    desc == "展开" || desc == "Expand" || txt == "聊天中的文件"
+                }?.let { switcher ->
+                    if (click(switcher)) humanPause(700, 1_000)
+                }
+
+                // Switch source to phone local storage / system file picker.
+                val sourceLabels = setOf(
+                    "手机文件", "手机存储", "本地文件", "所有文件", "设备文件", "其他文件",
+                    "文件管理", "下载", "Phone files", "Device files", "Local files", "Downloads",
+                )
+                waitFor(2_500) {
+                    findInPickerWindows { n ->
+                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                        t in sourceLabels
+                    }
+                }?.let { sourceBtn ->
+                    if (click(sourceBtn)) humanPause(1_000, 1_400)
                 }
             }
-            // If WeChat's file picker has a "搜索" entry and the file isn't directly visible yet, search by exact stagedDisplayName.
-            var fileNode = waitFor(2_500) {
-                findInAllWindows { n ->
-                    val t = n.text?.toString()?.trim().orEmpty()
-                    t == stagedDisplayName || t.contains(stagedDisplayName)
+
+            // Inside system DocumentsUI or WeChat phone-file browser: check current list first,
+            // then step into Download / SpareDroid if visible.
+            var fileNode = waitFor(2_500) { findExactStagedNode() }
+            if (fileNode == null) {
+                for (folderName in listOf("下载", "Download", "Downloads", "SpareDroid")) {
+                    if (fileNode != null) break
+                    findInPickerWindows { n ->
+                        val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                        !n.isEditable && (t == folderName)
+                    }?.let { folder ->
+                        if (click(folder)) {
+                            humanPause(800, 1_200)
+                            fileNode = findExactStagedNode()
+                        }
+                    }
                 }
             }
             if (fileNode == null) {
-                findInAllWindows { n ->
+                findInPickerWindows { n ->
                     val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                    n.isEditable || t == "搜索" || t.startsWith("搜索")
+                    n.isEditable || t == "搜索" || t == "Search" || t.startsWith("搜索")
                 }?.let { searchBtn ->
                     if (!searchBtn.isEditable) {
                         click(searchBtn)
-                        humanPause(500, 800)
+                        humanPause(600, 900)
                     }
-                    waitFor(2_500) { appRoot()?.let { findEditable(it) } }?.let { box ->
+                    waitFor(2_500) {
+                        findInPickerWindows { it.isEditable }
+                    }?.let { box ->
                         box.performAction(
                             AccessibilityNodeInfo.ACTION_SET_TEXT,
                             Bundle().apply {
                                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, stagedDisplayName)
                             }
                         )
-                        humanPause(900, 1_300)
+                        humanPause(1_000, 1_400)
                     }
                 }
-                fileNode = waitFor(3_500) {
-                    findInAllWindows { n ->
-                        val t = n.text?.toString()?.trim().orEmpty()
-                        !n.isEditable && (t == stagedDisplayName || t.contains(stagedDisplayName))
-                    }
-                }
+                fileNode = waitFor(3_500) { findExactStagedNode() }
             }
             val pickedFile = fileNode
-                ?: throw CmdError("staged_file_not_found", "文件选择器里未找到精确暂存文件「$stagedDisplayName」，已停止")
+                ?: throw CmdError(
+                    "staged_file_not_found",
+                    "文件选择器里未找到精确暂存文件「$stagedDisplayName」，当前屏：${describeForeground().take(180)}"
+                )
             if (!click(pickedFile)) throw CmdError("click_failed", "勾选文件「$stagedDisplayName」失败")
-            humanPause(600, 1_000)
+            humanPause(800, 1_200)
         }
 
-        // Re-verify foreground is still a controlled chat app before tapping Send.
-        val liveRoot = appRoot() ?: throw CmdError("not_target_app", "点击发送前已离开微信，已停止")
+        // Wait briefly to return to controlled chat app (e.g. after system DocumentsUI selection).
+        val liveRoot = waitFor(4_000) { appRoot() }
+            ?: throw CmdError("not_target_app", "点击发送前已离开微信，已停止")
         if (liveRoot.packageName?.toString() !in cfg.apps) {
             throw CmdError("target_changed", "发送前前台应用变化，已停止")
         }
-        val sendBtn = waitFor(3_000) {
-            findInAllWindows { n ->
-                val t = n.text?.toString()?.trim().orEmpty()
-                t == sendLabel || t.startsWith("$sendLabel(") || t.startsWith("$sendLabel（") ||
-                    t == "Send" || t.startsWith("Send(")
-            }
-        } ?: throw CmdError("no_send_button", "选择附件后未找到「$sendLabel」按钮，已停止")
-        if (!click(sendBtn)) throw CmdError("click_failed", "点击附件「$sendLabel」失败")
+        // Some system file pickers return straight to a confirmation dialog or directly send into chat.
+        val alreadyBackInChat = appRoots().any {
+            it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup) &&
+                findEditable(it) != null
+        } && findInAllWindows { n ->
+            val t = n.text?.toString()?.trim().orEmpty()
+            t == sendLabel || t.startsWith("$sendLabel(") || t.startsWith("$sendLabel（") ||
+                t == "Send" || t.startsWith("Send(")
+        } == null
+        if (!alreadyBackInChat) {
+            val sendBtn = waitFor(3_500) {
+                findInAllWindows { n ->
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    t == sendLabel || t.startsWith("$sendLabel(") || t.startsWith("$sendLabel（") ||
+                        t == "Send" || t.startsWith("Send(")
+                }
+            } ?: throw CmdError("no_send_button", "选择附件后未找到「$sendLabel」按钮，已停止")
+            if (!click(sendBtn)) throw CmdError("click_failed", "点击附件「$sendLabel」失败")
+        }
 
         // Verify we returned to the exact pinned chat window.
         waitFor(5_000) {
