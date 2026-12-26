@@ -334,7 +334,9 @@ def test_capture_media_passes_media_items_and_strips_base64_from_command_brief(m
     ])
     [snap] = bot.commands()
     assert snap["args"]["capture_images"] is True
+    assert snap["args"]["capture_documents"] is True
     assert snap["args"]["max_images"] == 2
+    assert snap["args"]["max_documents"] == 2
     sample_media = [{"kind": "image", "ext": "jpg", "filename": "chat_img_1.jpg", "data_b64": "AAAA"}]
     report(bot, snap, screen=screen(f"@mybot{NBSP}看一下这个"), media_items=sample_media)
     assert len(seen) == 1

@@ -24,10 +24,62 @@ class ReceiveAttachmentActivity : Activity() {
         finish()
     }
 
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()
+
+    private fun tryAutomatedContextCapture(cfg: Config): Boolean {
+        if (!MediaCaptureSession.isActive()) return false
+        if (!cfg.isConfigured || "media_context" !in cfg.features || "com.tencent.mm" !in cfg.apps) {
+            return false
+        }
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> @Suppress("DEPRECATION") runCatching {
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }.getOrNull()
+            else -> null
+        }
+        if (uri == null || uri.scheme != "content" || uri.authority.isNullOrBlank() ||
+            uri.authority?.substringAfterLast('@') == FileShareProvider.AUTHORITY ||
+            (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+        ) {
+            return false
+        }
+        val displayName = queryDisplayName(uri)
+        val ext = AttachmentTypes.contextDocumentExtension(intent.type ?: contentResolver.getType(uri), displayName)
+            ?: return false
+
+        val bytes = runCatching {
+            val out = ByteArrayOutputStream()
+            requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                val buf = ByteArray(32768)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    require(n > 0 && out.size() + n <= MediaCaptureSession.MAX_DOC_BYTES)
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        }.getOrNull() ?: return false
+
+        MediaCaptureSession.deliver(ext, displayName, bytes)
+        finish()
+        return true
+    }
+
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val cfg = Config(this)
+        if (tryAutomatedContextCapture(cfg)) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            // ACTION_VIEW is exclusively for active single-use context capture tickets.
+            finish()
+            return
+        }
         if (!cfg.isConfigured || "receive_files" !in cfg.features || "com.tencent.mm" !in cfg.apps) {
             return done("请先配置个人微信并在设置中开启「接收手动分享」")
         }

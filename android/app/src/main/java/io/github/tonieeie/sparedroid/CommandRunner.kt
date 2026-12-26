@@ -247,14 +247,27 @@ object CommandRunner {
                     Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)
                     result.put("screen", svc.readScreen())
-                    if (args.optBoolean("capture_images", false) && "media_context" in cfg.features) {
-                        val captured = svc.captureChatImages(
-                            expectedChat = chat,
-                            expectedGroup = expectedGroup,
-                            expectedWindowId = winId,
-                            maxImages = args.optInt("max_images", 2),
-                        )
-                        if (captured.length() > 0) result.put("media_items", captured)
+                    if ("media_context" in cfg.features) {
+                        val merged = org.json.JSONArray()
+                        if (args.optBoolean("capture_images", false)) {
+                            val imgs = svc.captureChatImages(
+                                expectedChat = chat,
+                                expectedGroup = expectedGroup,
+                                expectedWindowId = winId,
+                                maxImages = args.optInt("max_images", 2),
+                            )
+                            for (i in 0 until imgs.length()) if (merged.length() < 3) merged.put(imgs.get(i))
+                        }
+                        if (args.optBoolean("capture_documents", false) && merged.length() < 3) {
+                            val docs = svc.captureChatDocuments(
+                                expectedChat = chat,
+                                expectedGroup = expectedGroup,
+                                expectedWindowId = winId,
+                                maxDocuments = (3 - merged.length()).coerceAtMost(args.optInt("max_documents", 2)),
+                            )
+                            for (i in 0 until docs.length()) if (merged.length() < 3) merged.put(docs.get(i))
+                        }
+                        if (merged.length() > 0) result.put("media_items", merged)
                     }
                 }
                 "capture_media" -> {
@@ -262,14 +275,27 @@ object CommandRunner {
                     touchedUi = true
                     val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
                     Thread.sleep(ThreadLocalRandom.current().nextLong(700, 1_301))
-                    val captured = svc.captureChatImages(
-                        expectedChat = chat,
-                        expectedGroup = expectedGroup,
-                        expectedWindowId = winId,
-                        maxImages = args.optInt("max_images", 2),
-                    )
+                    val merged = org.json.JSONArray()
+                    if (args.optBoolean("capture_images", true)) {
+                        val imgs = svc.captureChatImages(
+                            expectedChat = chat,
+                            expectedGroup = expectedGroup,
+                            expectedWindowId = winId,
+                            maxImages = args.optInt("max_images", 2),
+                        )
+                        for (i in 0 until imgs.length()) if (merged.length() < 3) merged.put(imgs.get(i))
+                    }
+                    if (args.optBoolean("capture_documents", false) && merged.length() < 3) {
+                        val docs = svc.captureChatDocuments(
+                            expectedChat = chat,
+                            expectedGroup = expectedGroup,
+                            expectedWindowId = winId,
+                            maxDocuments = (3 - merged.length()).coerceAtMost(args.optInt("max_documents", 2)),
+                        )
+                        for (i in 0 until docs.length()) if (merged.length() < 3) merged.put(docs.get(i))
+                    }
                     result.put("chat", chat)
-                    result.put("media_items", captured)
+                    result.put("media_items", merged)
                 }
                 "dump" -> result.put("dump", svc.dumpTree())
                 "home" -> svc.goHome()

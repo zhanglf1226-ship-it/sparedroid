@@ -880,6 +880,214 @@ class BotAccessibilityService : AccessibilityService() {
         return out
     }
 
+    /**
+     * 按需抓取当前已核验聊天窗口内最近可见的文档气泡（最多 3 份）。
+     * - 优先通过单次一次性令牌（MediaCaptureSession）经「… → 用其他应用打开 → 保存到 SpareDroid」读取原始文件字节；
+     * - 若微信预览页无法外部打开，则降级截取最多 2 页预览截图供多模态阅读；
+     * - 每次处理前后均复核并退回原 pinned windowId 聊天窗口。
+     */
+    fun captureChatDocuments(
+        expectedChat: String,
+        expectedGroup: Boolean?,
+        expectedWindowId: Int,
+        maxDocuments: Int = 2,
+    ): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        val root = appRoots().firstOrNull {
+            it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+        } ?: return out
+
+        val m = resources.displayMetrics
+        var headerBottom = (m.heightPixels * 0.13).toInt()
+        var composerTop = (m.heightPixels * 0.88).toInt()
+        val rect = Rect()
+        findEditable(root)?.let { ed ->
+            ed.getBoundsInScreen(rect)
+            if (rect.top > headerBottom) composerTop = rect.top
+        }
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser) return@walk
+            val desc = n.contentDescription?.toString()?.trim()
+            if (desc == "更多信息" || desc == "Chat info") {
+                n.getBoundsInScreen(rect)
+                if (rect.bottom > 0 && rect.bottom < m.heightPixels * 0.25) {
+                    headerBottom = maxOf(headerBottom, rect.bottom)
+                }
+            }
+        }
+
+        val candidates = mutableListOf<MediaBubble.Candidate>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            val label = n.text?.toString()?.trim() ?: return@walk
+            if (!MediaBubble.isDocumentLabel(label)) return@walk
+            n.getBoundsInScreen(rect)
+            if (rect.isEmpty || rect.top < headerBottom || rect.bottom > composerTop) return@walk
+            candidates.add(
+                MediaBubble.Candidate(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.right,
+                    bottom = rect.bottom,
+                    kind = MediaBubble.Kind.DOCUMENT,
+                    label = label,
+                )
+            )
+        }
+
+        val selected = MediaBubble.selectRecent(candidates, maxDocuments.coerceIn(1, 3))
+        if (selected.isEmpty()) return out
+
+        fun findAnyWindowNode(pred: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+            val roots = buildList {
+                windows.forEach { it.root?.let(::add) }
+                rootInActiveWindow?.let(::add)
+            }
+            for (r in roots) {
+                var hit: AccessibilityNodeInfo? = null
+                TreeDumper.walk(r) { n -> if (hit == null && n.isVisibleToUser && pred(n)) hit = n }
+                if (hit != null) return hit
+            }
+            return null
+        }
+
+        var lastShotAt = 0L
+        for (cand in selected) {
+            val verifiedRoot = appRoots().firstOrNull {
+                it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+            } ?: break
+            if (verifiedRoot.packageName?.toString() !in cfg.apps) break
+
+            val cx = (cand.left + cand.right) / 2
+            val cy = (cand.top + cand.bottom) / 2
+            if (runCatching { tapAt(cx, cy) }.isFailure) continue
+            humanPause(1_000, 1_400)
+
+            // Trigger download inside WeChat preview if the file is not yet cached locally.
+            findInAllWindows { n ->
+                val t = n.text?.toString()?.trim()
+                t == "下载" || t == "继续下载" || t == "Download"
+            }?.let { dlBtn ->
+                if (click(dlBtn)) {
+                    waitFor(15_000) {
+                        val stillDownloading = findInAllWindows { n ->
+                            val t = n.text?.toString()?.trim().orEmpty()
+                            t == "下载" || t.contains("下载中") || t.contains("取消下载")
+                        }
+                        if (stillDownloading == null) true else null
+                    }
+                    humanPause(500, 800)
+                }
+            }
+
+            var capturedDoc: MediaCaptureSession.CapturedDocument? = null
+            val ticket = MediaCaptureSession.begin(
+                chat = expectedChat,
+                isGroup = expectedGroup == true,
+                expectedFilename = cand.label,
+                ttlMs = 15_000L,
+            )
+            try {
+                // Tap top-right menu ("更多" / "更多信息" / "...") -> "用其他应用打开" -> SpareDroid.
+                val moreBtn = findInAllWindows { n ->
+                    val t = (n.contentDescription ?: n.text)?.toString()?.trim().orEmpty()
+                    t == "更多" || t == "更多信息" || t == "More" || t == "…"
+                }
+                if (moreBtn != null && click(moreBtn)) {
+                    humanPause(500, 800)
+                    val openOther = waitFor(2_500) {
+                        findInAllWindows { n ->
+                            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                            t == "用其他应用打开" || t == "Open with Other Apps" || t == "其他应用打开"
+                        }
+                    }
+                    if (openOther != null && click(openOther)) {
+                        humanPause(600, 1_000)
+                        val pickTarget = waitFor(3_000) {
+                            findAnyWindowNode { n ->
+                                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                                t == "保存到 SpareDroid" || t == "SpareDroid"
+                            }
+                        }
+                        if (pickTarget != null) {
+                            click(pickTarget)
+                            // Handle Android chooser "仅此一次" if shown.
+                            waitFor(1_500) {
+                                findAnyWindowNode { n ->
+                                    val t = n.text?.toString()?.trim().orEmpty()
+                                    t == "仅此一次" || t == "Just once"
+                                }
+                            }?.let { click(it) }
+                            capturedDoc = ticket.await(8_000L)
+                        }
+                    }
+                }
+            } finally {
+                MediaCaptureSession.cancel(ticket)
+            }
+
+            if (capturedDoc != null) {
+                val b64 = android.util.Base64.encodeToString(capturedDoc.bytes, android.util.Base64.NO_WRAP)
+                out.put(
+                    JSONObject().apply {
+                        put("kind", "document")
+                        put("ext", capturedDoc.ext)
+                        put("filename", capturedDoc.filename)
+                        put("mime", capturedDoc.mime)
+                        put("sha256", capturedDoc.sha256)
+                        put("data_b64", b64)
+                    }
+                )
+            } else if (Build.VERSION.SDK_INT >= 30 && appRoot() != null) {
+                // Fallback: capture preview screenshot of the document page inside WeChat.
+                val waitMore = 1_150L - (System.currentTimeMillis() - lastShotAt)
+                if (lastShotAt > 0L && waitMore > 0L) Thread.sleep(waitMore)
+                val shot = runCatching { screenshot(maxWidth = 1080, quality = 80) }.getOrNull()
+                lastShotAt = System.currentTimeMillis()
+                val b64 = shot?.optString("data").orEmpty()
+                if (b64.isNotEmpty()) {
+                    val rawBytes = runCatching {
+                        android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    }.getOrNull()
+                    if (rawBytes != null && rawBytes.isNotEmpty()) {
+                        val sha = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(rawBytes).joinToString("") { "%02x".format(it) }
+                        out.put(
+                            JSONObject().apply {
+                                put("kind", "image")
+                                put("ext", "jpg")
+                                put("filename", "${cand.label}_preview.jpg")
+                                put("mime", "image/jpeg")
+                                put("sha256", sha)
+                                put("data_b64", b64)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Return cleanly back to the exact pinned chat window.
+            var returned: AccessibilityNodeInfo? = null
+            repeat(3) {
+                if (returned != null) return@repeat
+                returned = appRoots().firstOrNull {
+                    it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+                }
+                if (returned == null) {
+                    back()
+                    returned = waitFor(2_000) {
+                        appRoots().firstOrNull {
+                            it.windowId == expectedWindowId && titleMatches(it, expectedChat, expectedGroup)
+                        }
+                    }
+                }
+            }
+            if (returned == null) break
+            humanPause(300, 600)
+        }
+        return out
+    }
+
     /** 点某个会话最近一条通知上的按钮（按文字，如「标为已读」）。不用开屏。 */
     fun notificationAction(chat: String, label: String) {
         val entry = ChatRegistry.get(chat) ?: throw CmdError("no_route", "最近没有收到「$chat」的通知")
