@@ -20,8 +20,26 @@ test "$(adb -s "$device" shell am get-current-user </dev/null |tr -d '\\r')" = 0
 """
 
 
+def local_device(adb_bin):
+    out = subprocess.run([adb_bin, "devices"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, text=True, timeout=10, check=True)
+    lines = [line.strip().split() for line in out.stdout.splitlines()[1:] if line.strip()]
+    online = [parts[0] for parts in lines if len(parts) >= 2 and parts[1] == "device"]
+    require(len(lines) == 1 and len(online) == 1)
+    device = online[0]
+    user = subprocess.run([adb_bin, "-s", device, "shell", "am", "get-current-user"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                          timeout=10, check=True)
+    require(user.stdout.strip() == "0")
+    return device
+
+
 def phone(body, seconds):
     command = "run-as " + APP + " sh -c " + shlex.quote(body)
+    adb_bin = os.environ.get("SPAREDROID_ADB", "").strip()
+    if adb_bin:
+        device = local_device(adb_bin)
+        return ["timeout", str(seconds), adb_bin, "-s", device, "shell", "-T", command]
     script = DEVICE + f'exec timeout {seconds} adb -s "$device" shell -T ' + shlex.quote(command)
     return SSH + ["bash -c " + shlex.quote(script)]
 

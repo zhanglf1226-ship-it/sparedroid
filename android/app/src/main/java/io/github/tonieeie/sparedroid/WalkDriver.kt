@@ -151,7 +151,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
             if (surface.detail == "窗口事件打断") diagnostic = surface.detail
             return
         }
-        if (pending && page == Page.CHAT && window == e.windowId && activity == "structure") return
+        if (sameStructuralChat(flow.expected, page, window, e.windowId, activity, pending)) return
         val widget = name.startsWith("android.widget.") || name.startsWith("android.view.")
         transitionFault(flow.expected, page, window, e.windowId, pending, waitingReply, widget)?.let {
             val timing = if (pending) " · 复核第${elapsedRealtime() - inspectionStart}毫秒" else ""

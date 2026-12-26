@@ -135,6 +135,13 @@ internal class InfoScan {
     }
 }
 
+/** Same-window ChattingUI events after structural entry are equivalent to sameSurface. */
+internal fun sameStructuralChat(
+    expected: OwnerWalk.Page?, actual: OwnerWalk.Page?,
+    previousId: Int, currentId: Int, activity: String, pending: Boolean
+): Boolean = activity == "structure" && previousId >= 0 && currentId == previousId &&
+    actual == OwnerWalk.Page.CHAT && (pending || expected == OwnerWalk.Page.INFO)
+
 /** Diagnostic only. Never turn an unclassified window event into permission to proceed. */
 internal fun transitionFault(
     expected: OwnerWalk.Page?, actual: OwnerWalk.Page?, previousId: Int, currentId: Int,

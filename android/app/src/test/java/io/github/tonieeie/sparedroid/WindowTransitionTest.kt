@@ -36,4 +36,15 @@ class WindowTransitionTest {
         walk.stop()
         assertEquals(OwnerWalk.Action.STOP, walk.observe(Page.INFO, 8, 900))
     }
+
+    @Test fun sameWindowChatEventAfterMenuClickDoesNotTriggerW7() {
+        assertTrue(sameStructuralChat(Page.INFO, Page.CHAT, 7, 7, "structure", false))
+        assertTrue(sameStructuralChat(Page.INFO, Page.CHAT, 7, 7, "structure", true))
+        assertFalse(sameStructuralChat(Page.INFO, Page.CHAT, 7, 8, "structure", false))
+        assertFalse(sameStructuralChat(Page.INFO, Page.PROFILE, 7, 7, "structure", false))
+        assertFalse(sameStructuralChat(Page.INFO, Page.INFO, 7, 7, "structure", false))
+        assertFalse(sameStructuralChat(Page.PROFILE, Page.CHAT, 7, 7, "structure", false))
+        assertFalse(sameStructuralChat(Page.INFO, Page.CHAT, 7, 7, "com.tencent.mm.ui.SingleChatInfoUI", false))
+        assertFalse(sameStructuralChat(Page.INFO, Page.CHAT, -1, -1, "structure", false))
+    }
 }

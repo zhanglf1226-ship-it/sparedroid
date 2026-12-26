@@ -50,10 +50,12 @@ class OwnerActivity : Activity() {
                 val live = BotAccessibilityService.instance?.ownerFlow
                 if (live == null) reset("无障碍服务未就绪")
                 else if (fixed != null) runCatching {
-                    check(live.listen())
+                    check(live.listen()) { live.report() }
                     val challenge = fixed!!.armOnce()
                     listening = live
                     display("已授权一次。请用主人微信发送下面的 8 位测试码，随后保持手机不动。\n$challenge")
+                    button("刷新状态") { noticePanel(live) }
+                    button("结束监听") { live.cancel(); listening = null; reset("已结束") }
                 }.onFailure { reset("单次授权失败：" + (it.message ?: it.javaClass.simpleName)) }
                 else if (live.listen()) {
                     listening = live

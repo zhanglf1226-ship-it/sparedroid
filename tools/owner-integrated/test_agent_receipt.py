@@ -1,6 +1,8 @@
 import json
+import os
 import unittest
-from agent_receipt import RUN, MODEL, spec, validated_answer
+from unittest import mock
+from agent_receipt import APP, RUN, MODEL, phone, spec, validated_answer
 
 
 class AgentReceiptTest(unittest.TestCase):
@@ -54,3 +56,22 @@ class AgentReceiptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.answer()
                 obj[field] = old
+
+    def test_phone_local_adb_and_ssh_modes(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SPAREDROID_ADB", None)
+            cmd = phone("echo READY", 10)
+            self.assertEqual(cmd[0], "ssh")
+            self.assertIn(APP, cmd[-1])
+        fake_devices = mock.Mock(stdout="List of devices attached\nSM02G4061995451\tdevice\n")
+        fake_user = mock.Mock(stdout="0\r\n")
+        with mock.patch.dict(os.environ, {"SPAREDROID_ADB": "/mnt/c/adb.exe"}), \
+             mock.patch("agent_receipt.subprocess.run", side_effect=[fake_devices, fake_user]):
+            cmd = phone("echo READY", 15)
+            self.assertEqual(cmd[:6], ["timeout", "15", "/mnt/c/adb.exe", "-s", "SM02G4061995451", "shell"])
+            self.assertIn(APP, cmd[-1])
+        bad_devices = mock.Mock(stdout="List of devices attached\nA\tdevice\nB\tdevice\n")
+        with mock.patch.dict(os.environ, {"SPAREDROID_ADB": "/mnt/c/adb.exe"}), \
+             mock.patch("agent_receipt.subprocess.run", return_value=bad_devices):
+            with self.assertRaises(ValueError):
+                phone("echo READY", 15)
