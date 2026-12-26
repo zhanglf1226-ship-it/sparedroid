@@ -371,7 +371,10 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                                     val clicked = fixed.clickOnce(root())
                                     replay.stop("受控试发结束，禁止重试")
                                     end(if (clicked) "已点击一次，请在接收端确认" else "点击结果不明，不重试")
-                                }.onFailure { end("S3 未确认发送结果，可能留有草稿，不重试") }
+                                }.onFailure { err ->
+                                    val detail = err.message?.takeIf { it.startsWith("S3") || it.startsWith("O") }
+                                    end(detail ?: "S3 未确认发送结果，可能留有草稿，不重试")
+                                }
                             }, 450)
                             return@runCatching
                         }
@@ -379,7 +382,12 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                     else -> end("已拒绝")
                 }
                 pending = false
-            }.onFailure { end(code) }
+            }.onFailure { err ->
+                val detail = err.message?.takeIf {
+                    it.startsWith("S1") || it.startsWith("S2") || it.startsWith("S3") || it.startsWith("O")
+                }
+                end(detail ?: code)
+            }
         }
         handler.postDelayed({ inspect() }, if (page == Page.PROFILE) 2300 else 1100)
     }
