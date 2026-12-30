@@ -555,4 +555,134 @@ class VoiceChatPrepareTest {
         assertTrue(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = false, explicitReturnHome = null))
         assertFalse(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = false, succeeded = false, explicitReturnHome = null))
     }
+
+    @Test
+    fun launchesWeChatFromLauncher3IgnoringStaleOrSplashWindowsAndPreparesVoiceChat() {
+        val launcherState = VoiceChatPrepare.LaunchWindowState(
+            windowId = 1,
+            packageName = "com.android.launcher3",
+            isActiveOrFocused = true,
+            visibleTextCount = 12,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = true,
+        )
+        val staleBackgroundWechat = VoiceChatPrepare.LaunchWindowState(
+            windowId = 2,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isActiveOrFocused = false,
+            visibleTextCount = 10,
+            isTargetChatReady = false,
+            isOnWechatHome = true,
+            hasInteractiveUi = true,
+        )
+        val splashWechat = VoiceChatPrepare.LaunchWindowState(
+            windowId = 3,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isActiveOrFocused = true,
+            visibleTextCount = 1,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = false,
+        )
+        val wechatHomeRendered = VoiceChatPrepare.LaunchWindowState(
+            windowId = 88,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isActiveOrFocused = true,
+            visibleTextCount = 18,
+            isTargetChatReady = false,
+            isOnWechatHome = true,
+            hasInteractiveUi = true,
+        )
+        val wechatOtherSubscreen = VoiceChatPrepare.LaunchWindowState(
+            windowId = 89,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isActiveOrFocused = true,
+            visibleTextCount = 9,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = true,
+        )
+
+        // Launcher, stale background WeChat, and empty splash must NEVER count as launch-ready or trigger BACK.
+        assertFalse(VoiceChatPrepare.isWechatLaunchReady(launcherState))
+        assertFalse(VoiceChatPrepare.isWechatLaunchReady(staleBackgroundWechat))
+        assertFalse(VoiceChatPrepare.isWechatLaunchReady(splashWechat))
+        assertFalse(VoiceChatPrepare.shouldStepBackToHome(launcherState))
+        assertFalse(VoiceChatPrepare.shouldStepBackToHome(staleBackgroundWechat))
+        assertFalse(VoiceChatPrepare.shouldStepBackToHome(splashWechat))
+        assertFalse(VoiceChatPrepare.shouldStepBackToHome(wechatHomeRendered))
+        assertTrue(VoiceChatPrepare.isWechatLaunchReady(wechatHomeRendered))
+        assertTrue(VoiceChatPrepare.shouldStepBackToHome(wechatOtherSubscreen))
+
+        // Simulate real Seeker flow: initial foreground is com.android.launcher3 -> primary launch shows
+        // transient splash -> fallback PendingIntent brings rendered WeChat to foreground -> open 0xFehling
+        // -> switch from text mode to "按住 说话" -> return verified receipt.
+        var fgState: VoiceChatPrepare.LaunchWindowState? = launcherState
+        var primaryCalls = 0
+        var fallbackCalls = 0
+        var inVoiceMode = false
+        val switchBtn = switchToVoiceNode(index = 3)
+        val holdBtn = holdNode(index = 4, left = 180, top = 2420, right = 900, bottom = 2554)
+
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { cleanChat, cleanApp ->
+                assertEquals("0xFehling", cleanChat)
+                assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, cleanApp)
+                val ready = VoiceChatPrepare.ensureAppInForeground(
+                    targetPackage = cleanApp,
+                    primaryLaunch = {
+                        primaryCalls++
+                        // Primary launch briefly hits splash / stays unrendered
+                        fgState = splashWechat
+                    },
+                    fallbackLaunch = {
+                        fallbackCalls++
+                        fgState = wechatHomeRendered
+                    },
+                    readForegroundState = { fgState },
+                    waitForReady = { _, probe -> probe() },
+                )
+                assertEquals(88, ready.windowId)
+                88
+            },
+            readWindow = {
+                if (inVoiceMode) {
+                    snapshot(windowId = 88, headers = listOf("0xFehling"), nodes = listOf(switchToKeyboardNode(), holdBtn))
+                } else {
+                    snapshot(windowId = 88, headers = listOf("0xFehling"), nodes = listOf(switchBtn))
+                }
+            },
+            clickNode = {
+                inVoiceMode = true
+                true
+            },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_625_000_250L },
+        )
+
+        assertEquals(1, primaryCalls)
+        assertEquals(1, fallbackCalls)
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, receipt.packageName)
+        assertFalse(receipt.isGroup)
+        assertEquals(540, receipt.holdX)
+        assertEquals(2487, receipt.holdY)
+        assertEquals("540,2487", receipt.holdCoords)
+        assertEquals(88, receipt.windowId)
+        assertEquals(1_798_625_000.25, receipt.preparedAtSec, 0.001)
+
+        // If WeChat never reaches foreground after primary + fallback, fail with launch_timeout (not not_target_app).
+        val timeoutErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.ensureAppInForeground(
+                targetPackage = VoiceChatPrepare.WECHAT_PACKAGE,
+                primaryLaunch = {},
+                fallbackLaunch = {},
+                readForegroundState = { launcherState },
+                waitForReady = { _, probe -> probe() },
+            )
+        }
+        assertEquals("launch_timeout", timeoutErr.code)
+    }
 }

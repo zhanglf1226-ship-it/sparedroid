@@ -10,6 +10,9 @@ object VoiceChatPrepare {
     const val WECHAT_PACKAGE = "com.tencent.mm"
     const val DEFAULT_SWITCH_TIMEOUT_MS = 2_000L
     const val DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS = 1_500L
+    const val DEFAULT_LAUNCH_PRIMARY_TIMEOUT_MS = 3_000L
+    const val DEFAULT_LAUNCH_FALLBACK_TIMEOUT_MS = 4_500L
+    const val MIN_RENDERED_TEXT_NODES = 4
 
     private val WHITESPACE_RE = Regex("""\s+""")
 
@@ -56,6 +59,72 @@ object VoiceChatPrepare {
     ) {
         val isActionableComposerControl: Boolean
             get() = clickable
+    }
+
+    data class LaunchWindowState(
+        val windowId: Int,
+        val packageName: String?,
+        val isActiveOrFocused: Boolean,
+        val visibleTextCount: Int,
+        val isTargetChatReady: Boolean,
+        val isOnWechatHome: Boolean,
+        val hasInteractiveUi: Boolean,
+    )
+
+    /**
+     * 校验目标应用是否已真正拉起到前台并完成首帧渲染。
+     * 明确排除桌面 (`com.android.launcher3`)、后台非活跃窗口与节点数极少的启动闪屏壳，
+     * 避免在微信尚未进入前台时提前返回并在后续误按 BACK 或直接报 `not_target_app`。
+     */
+    fun isWechatLaunchReady(
+        state: LaunchWindowState?,
+        targetPackage: String = WECHAT_PACKAGE,
+    ): Boolean {
+        if (state == null) return false
+        if (state.packageName != targetPackage || !state.isActiveOrFocused) return false
+        return state.isTargetChatReady ||
+            state.isOnWechatHome ||
+            state.hasInteractiveUi ||
+            state.visibleTextCount >= MIN_RENDERED_TEXT_NODES
+    }
+
+    /** 仅当目标应用已渲染在前台、且既不在目标会话也不在首页时，才允许按 BACK 返回上一级。 */
+    fun shouldStepBackToHome(
+        state: LaunchWindowState?,
+        targetPackage: String = WECHAT_PACKAGE,
+    ): Boolean =
+        isWechatLaunchReady(state, targetPackage) &&
+            state != null &&
+            !state.isTargetChatReady &&
+            !state.isOnWechatHome
+
+    /**
+     * 可靠拉起目标应用到前台并等待首屏渲染就绪：
+     * 1. 若已在前台渲染就绪，直接复用；
+     * 2. 先通过常规 `startActivity` 拉起并轮询等待 [primaryTimeoutMs]；
+     * 3. 若 Android 14–16 桌面/待命态仍未切到前台，则通过 `PendingIntent`
+     *    (`MODE_BACKGROUND_ACTIVITY_START_ALLOWED`) 兜底拉起并再等待 [fallbackTimeoutMs]。
+     */
+    fun ensureAppInForeground(
+        targetPackage: String = WECHAT_PACKAGE,
+        primaryLaunch: () -> Unit,
+        fallbackLaunch: () -> Unit,
+        readForegroundState: () -> LaunchWindowState?,
+        waitForReady: (timeoutMs: Long, probe: () -> LaunchWindowState?) -> LaunchWindowState?,
+        primaryTimeoutMs: Long = DEFAULT_LAUNCH_PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = DEFAULT_LAUNCH_FALLBACK_TIMEOUT_MS,
+    ): LaunchWindowState {
+        readForegroundState()?.takeIf { isWechatLaunchReady(it, targetPackage) }?.let { return it }
+
+        primaryLaunch()
+        waitForReady(primaryTimeoutMs) {
+            readForegroundState()?.takeIf { isWechatLaunchReady(it, targetPackage) }
+        }?.let { return it }
+
+        fallbackLaunch()
+        return waitForReady(fallbackTimeoutMs) {
+            readForegroundState()?.takeIf { isWechatLaunchReady(it, targetPackage) }
+        } ?: throw CmdError("launch_timeout", "拉起 $targetPackage 超时，未进入前台就绪状态")
     }
 
     data class WindowSnapshot(
