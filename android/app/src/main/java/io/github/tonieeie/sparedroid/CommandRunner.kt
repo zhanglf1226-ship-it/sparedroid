@@ -481,7 +481,9 @@ object CommandRunner {
         } catch (e: CmdError) {
             result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
             if (type == "prepare_voice_chat") {
-                val diag = runCatching { svc?.voiceDiagSummary() ?: "svc=null" }.getOrDefault("diag_err")
+                val diag = runCatching {
+                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = false) ?: "svc=null"
+                }.getOrDefault("diag_err")
                 result.put("diag", diag)
                 runCatching {
                     android.util.Log.i(
@@ -500,7 +502,9 @@ object CommandRunner {
         } catch (e: Throwable) {
             result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
             if (type == "prepare_voice_chat") {
-                val diag = runCatching { svc?.voiceDiagSummary() ?: "svc=null" }.getOrDefault("diag_err")
+                val diag = runCatching {
+                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = false) ?: "svc=null"
+                }.getOrDefault("diag_err")
                 result.put("diag", diag)
                 runCatching {
                     android.util.Log.i(

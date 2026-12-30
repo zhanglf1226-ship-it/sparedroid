@@ -355,7 +355,10 @@ class BotAccessibilityService : AccessibilityService() {
     /**
      * 供 `CommandRunner` 写入失败回执 `diag` 字段的紧凑无 PII 诊断串（绝不含聊天名/联系人/正文/凭据）。
      */
-    fun voiceDiagSummary(): String {
+    fun voiceDiagSummary(
+        targetChat: String? = null,
+        expectedGroup: Boolean? = null,
+    ): String {
         val allWindows = runCatching { windows }.getOrDefault(emptyList())
         val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull() ?: "null"
         var targetWins = 0
@@ -377,7 +380,58 @@ class BotAccessibilityService : AccessibilityService() {
         if (targetWins == 0) {
             runCatching { rootInActiveWindow }.getOrNull()?.let(::inspect)
         }
-        return "root_pkg=$activePkg|wins=${allWindows.size}|target_wins=$targetWins|max_nodes=$maxNodes|vis_texts=$maxVisTexts|all_texts=$maxAllTexts"
+        val targetRoot = runCatching {
+            appRoots().filter { it.packageName?.toString() == PrivateShare.WECHAT }
+                .maxByOrNull { countNodes(it) }
+        }.getOrNull()
+        val cleanChat = targetChat?.trim().orEmpty()
+        val titleOk = if (targetRoot != null && cleanChat.isNotEmpty()) {
+            runCatching { titleMatches(targetRoot, cleanChat, expectedGroup) }.getOrDefault(false)
+        } else false
+        val editable = targetRoot?.let { runCatching { findEditable(it) != null }.getOrDefault(false) } ?: false
+        val holdFound = targetRoot?.let { runCatching { findVoiceHoldButton(it) != null }.getOrDefault(false) } ?: false
+        val bottom = targetRoot?.let { runCatching { voiceBottomControlDiagnostics(it) }.getOrDefault(emptyList()) }
+            ?: emptyList()
+        return buildString {
+            append("root_pkg=$activePkg|wins=${allWindows.size}|target_wins=$targetWins")
+            append("|max_nodes=$maxNodes|vis_texts=$maxVisTexts|all_texts=$maxAllTexts")
+            append("|title_ok=${if (titleOk) 1 else 0}|editable=${if (editable) 1 else 0}")
+            append("|hold_found=${if (holdFound) 1 else 0}|bottom_cnt=${bottom.size}")
+            if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
+        }
+    }
+
+    /**
+     * Return only bounded, fixed-label metadata for the bottom composer controls.
+     * Raw text and content descriptions are deliberately never included in diagnostics.
+     */
+    private fun voiceBottomControlDiagnostics(root: AccessibilityNodeInfo): List<String> {
+        val m = resources.displayMetrics
+        if (m.widthPixels <= 0 || m.heightPixels <= 0) return emptyList()
+        val out = mutableListOf<String>()
+        val bounds = Rect()
+        TreeDumper.walk(root) { n ->
+            if (out.size >= 4) return@walk
+            n.getBoundsInScreen(bounds)
+            if (!isOnScreenBounds(bounds) || bounds.top < (m.heightPixels * 0.80).toInt()) return@walk
+            val labels = listOf(n.text?.toString(), n.contentDescription?.toString())
+            val label = when {
+                labels.any { VoiceChatPrepare.isVoiceHoldLabel(it) } -> "hold"
+                labels.any { VoiceChatPrepare.isSwitchToVoiceLabel(it) } -> "to_voice"
+                labels.any { VoiceChatPrepare.isSwitchToKeyboardLabel(it) } -> "to_kb"
+                else -> "other"
+            }
+            val parentClickable = n.parent?.isClickable == true
+            val parentLongClickable = n.parent?.isLongClickable == true
+            if (label == "other" && !n.isClickable && !n.isLongClickable && !parentClickable && !parentLongClickable) {
+                return@walk
+            }
+            val className = n.className?.toString()?.substringAfterLast('.')?.ifBlank { "Unknown" } ?: "Unknown"
+            val yPct = (bounds.top * 100 / m.heightPixels).coerceIn(0, 100)
+            val wPct = (bounds.width() * 100 / m.widthPixels).coerceIn(0, 100)
+            out += "$className:c=${if (n.isClickable) 1 else 0}:lc=${if (n.isLongClickable) 1 else 0}:pc=${if (parentClickable) 1 else 0}:yPct=$yPct:wPct=$wPct:label=$label"
+        }
+        return out
     }
 
     private fun launchPackageToForeground(targetPkg: String, usePendingIntent: Boolean) {
@@ -2164,6 +2218,8 @@ class BotAccessibilityService : AccessibilityService() {
                     visible = n.isVisibleToUser,
                     clickable = n.isClickable,
                     parentClickable = n.parent?.isClickable == true,
+                    longClickable = n.isLongClickable,
+                    parentLongClickable = n.parent?.isLongClickable == true,
                     className = n.className?.toString(),
                 )
             )
