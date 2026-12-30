@@ -19,6 +19,8 @@ class VoiceChatPrepareTest {
         pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
         clickable: Boolean = true,
         parentClickable: Boolean = false,
+        longClickable: Boolean = false,
+        parentLongClickable: Boolean = false,
         className: String? = "android.widget.Button",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
@@ -28,6 +30,8 @@ class VoiceChatPrepareTest {
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
         clickable = clickable,
         parentClickable = parentClickable,
+        longClickable = longClickable,
+        parentLongClickable = parentLongClickable,
         className = className,
     )
 
@@ -41,6 +45,8 @@ class VoiceChatPrepareTest {
         pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
         clickable: Boolean = true,
         parentClickable: Boolean = false,
+        longClickable: Boolean = false,
+        parentLongClickable: Boolean = false,
         className: String? = "android.widget.ImageButton",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
@@ -50,6 +56,8 @@ class VoiceChatPrepareTest {
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
         clickable = clickable,
         parentClickable = parentClickable,
+        longClickable = longClickable,
+        parentLongClickable = parentLongClickable,
         className = className,
     )
 
@@ -62,6 +70,8 @@ class VoiceChatPrepareTest {
         bottom: Int = 2554,
         clickable: Boolean = true,
         parentClickable: Boolean = false,
+        longClickable: Boolean = false,
+        parentLongClickable: Boolean = false,
         className: String? = "android.widget.ImageButton",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
@@ -71,6 +81,8 @@ class VoiceChatPrepareTest {
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
         clickable = clickable,
         parentClickable = parentClickable,
+        longClickable = longClickable,
+        parentLongClickable = parentLongClickable,
         className = className,
     )
 
@@ -271,7 +283,7 @@ class VoiceChatPrepareTest {
             className = "android.widget.TextView",
         )
 
-        // Non-clickable nodes in bottom band MUST be rejected even with Button/ImageButton className or parentClickable.
+        // A same-name message node with no action metadata MUST be rejected even in the bottom band.
         val nonClickableButtonClass = holdNode(
             index = 4,
             text = "按住 说话",
@@ -280,21 +292,27 @@ class VoiceChatPrepareTest {
             right = 900,
             bottom = 2554,
             clickable = false,
-            parentClickable = true,
+            parentClickable = false,
+            longClickable = false,
+            parentLongClickable = false,
             className = "android.widget.Button",
         )
         val nonClickableSwitchClass = switchToVoiceNode(
             index = 5,
             desc = "切换到按住说话",
             clickable = false,
-            parentClickable = true,
+            parentClickable = false,
+            longClickable = false,
+            parentLongClickable = false,
             className = "android.widget.ImageButton",
         )
         val nonClickableKbClass = switchToKeyboardNode(
             index = 6,
             desc = "切换到键盘",
             clickable = false,
-            parentClickable = true,
+            parentClickable = false,
+            longClickable = false,
+            parentLongClickable = false,
             className = "android.widget.ImageButton",
         )
 
@@ -311,6 +329,25 @@ class VoiceChatPrepareTest {
         assertNull(VoiceChatPrepare.findVoiceHoldNode(spoofOnly, screenH, screenW))
         assertNull(VoiceChatPrepare.findSwitchToVoiceNode(spoofOnly, screenW, screenH))
         assertNull(VoiceChatPrepare.findSwitchToKeyboardNode(spoofOnly, screenW, screenH))
+
+        // Real WeChat voice mode can expose a long-click child under a clickable parent instead of a
+        // clickable node. It MUST match while the four action flags remain false for the bubble above.
+        val realVoiceHold = holdNode(
+            index = 8,
+            text = "按住 说话",
+            clickable = false,
+            parentClickable = true,
+            longClickable = true,
+            parentLongClickable = false,
+            className = "android.widget.Button",
+        )
+        assertEquals(realVoiceHold, VoiceChatPrepare.findVoiceHoldNode(listOf(nonClickableButtonClass, realVoiceHold), screenH, screenW))
+        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = listOf(realVoiceHold), screenHeight = screenH, screenWidth = screenW))
+
+        val parentSwitchToVoice = switchToVoiceNode(clickable = false, parentClickable = true)
+        val parentSwitchToKeyboard = switchToKeyboardNode(clickable = false, parentClickable = true)
+        assertEquals(parentSwitchToVoice, VoiceChatPrepare.findSwitchToVoiceNode(listOf(parentSwitchToVoice), screenW, screenH))
+        assertEquals(parentSwitchToKeyboard, VoiceChatPrepare.findSwitchToKeyboardNode(listOf(parentSwitchToKeyboard), screenW, screenH))
 
         // Real clickable bottom-bar button (node.clickable == true) MUST be selected over message bubbles.
         val realBottomHold = holdNode(

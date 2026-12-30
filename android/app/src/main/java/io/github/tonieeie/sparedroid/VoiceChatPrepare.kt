@@ -68,10 +68,15 @@ object VoiceChatPrepare {
         val visible: Boolean = true,
         val clickable: Boolean = false,
         val parentClickable: Boolean = false,
+        val longClickable: Boolean = false,
+        val parentLongClickable: Boolean = false,
         val className: String? = null,
     ) {
-        val isActionableComposerControl: Boolean
-            get() = clickable
+        val isVoiceHoldActionable: Boolean
+            get() = clickable || longClickable || parentClickable || parentLongClickable
+
+        val isSwitchActionable: Boolean
+            get() = clickable || parentClickable
     }
 
     data class LaunchWindowState(
@@ -288,8 +293,7 @@ object VoiceChatPrepare {
         if (trimmed.isEmpty()) return false
         if (trimmed.equals("Hold to Talk", ignoreCase = true)) return true
         val norm = normalizeLabel(trimmed)
-        if (norm == "按住说话") return true
-        return norm.startsWith("按住说话") && "切换" !in norm && norm.length <= 8
+        return norm == "按住说话"
     }
 
     /** 精确识别左下角「切换到按住说话」图标，严格排除「切换到键盘」图标。 */
@@ -353,7 +357,7 @@ object VoiceChatPrepare {
                 if (requireVisible && !node.visible) continue
                 if (node.editable || !node.bounds.isOnScreen(screenWidth, screenHeight)) continue
                 if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-                if (!node.isActionableComposerControl) continue
+                if (!node.isVoiceHoldActionable) continue
                 if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
                 if (node.bounds.width < minWidth) continue
                 val labels = listOf(node.text, node.contentDescription)
@@ -382,7 +386,7 @@ object VoiceChatPrepare {
                 if (requireVisible && !node.visible) continue
                 if (node.editable || !node.bounds.isOnScreen(screenWidth, screenHeight)) continue
                 if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-                if (!node.isActionableComposerControl) continue
+                if (!node.isSwitchActionable) continue
                 if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
                 if (node.bounds.centerX > maxCenterX || node.bounds.width > maxWidth) continue
                 if (matcher(node.contentDescription) || matcher(node.text)) {
