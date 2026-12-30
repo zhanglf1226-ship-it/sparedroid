@@ -458,7 +458,7 @@ object VoiceChatPrepare {
         expectedChat: String,
         expectedWindowId: Int? = null,
     ) {
-        val cleanChat = expectedChat.trim()
+        val cleanChat = normalizeUiText(expectedChat)
         if (cleanChat.isEmpty()) {
             throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
         }
@@ -474,14 +474,15 @@ object VoiceChatPrepare {
                 "语音定窗校验期间窗口编号已变化（期望 $expectedWindowId，实际 ${snapshot.windowId}）"
             )
         }
-        val cleanHeaders = snapshot.headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
-        val cleanTopBar = snapshot.topBarTexts.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanHeaders = snapshot.headerTexts.map(::normalizeUiText)
+            .filter { it.isNotEmpty() && !isFixedNavigationLabel(it) }
+        val cleanTopBar = snapshot.topBarTexts.map(::normalizeUiText).filter { it.isNotEmpty() }
 
         if (hasGroupMarker(cleanHeaders, cleanChat) || hasGroupMarker(cleanTopBar, cleanChat)) {
             throw CmdError("voice_group_forbidden", "检测到群聊顶栏特征，严禁在群聊中准备语音发送")
         }
         if (cleanHeaders.isNotEmpty()) {
-            if (cleanHeaders.none { it == cleanChat }) {
+            if (cleanHeaders.none { normalizeUiText(it) == cleanChat || it.startsWith("$cleanChat(") || it.startsWith("$cleanChat（") }) {
                 throw CmdError(
                     "confirm_mismatch",
                     "聊天顶栏标题与目标私聊「$cleanChat」不匹配（实际：${cleanHeaders.joinToString(" / ")}）"
@@ -489,10 +490,11 @@ object VoiceChatPrepare {
             }
             return
         }
-        if (cleanTopBar.any { it == cleanChat }) {
+        if (cleanTopBar.any { normalizeUiText(it) == cleanChat || it.startsWith("$cleanChat(") || it.startsWith("$cleanChat（") }) {
             return
         }
-        if (dmAvatarsMatchChat(cleanHeaders, snapshot.leftAvatarOwners, cleanChat)) {
+        val nonNavTopBar = cleanTopBar.filter { !isFixedNavigationLabel(it) && it != cleanChat }
+        if (dmAvatarsMatchChat(cleanHeaders + nonNavTopBar, snapshot.leftAvatarOwners, cleanChat)) {
             return
         }
         throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")

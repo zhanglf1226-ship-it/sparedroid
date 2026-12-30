@@ -392,14 +392,52 @@ class BotAccessibilityService : AccessibilityService() {
         val holdFound = targetRoot?.let { runCatching { findVoiceHoldButton(it) != null }.getOrDefault(false) } ?: false
         val bottom = targetRoot?.let { runCatching { voiceBottomControlDiagnostics(it) }.getOrDefault(emptyList()) }
             ?: emptyList()
+        val titleDiag = targetRoot?.let { runCatching { voiceTitleDiagnostics(it, cleanChat, expectedGroup) }.getOrNull() }
+        val titleReason = titleDiag?.first ?: if (cleanChat.isEmpty()) "no_top_text" else "package_mismatch"
         return buildString {
             append("root_pkg=$activePkg|wins=${allWindows.size}|target_wins=$targetWins")
             append("|max_nodes=$maxNodes|vis_texts=$maxVisTexts|all_texts=$maxAllTexts")
             append("|title_ok=${if (titleOk) 1 else 0}|editable=${if (editable) 1 else 0}")
             append("|hold_found=${if (holdFound) 1 else 0}|bottom_cnt=${bottom.size}")
+            append("|title_reason=$titleReason|top_text_cnt=${titleDiag?.second ?: 0}")
+            append("|top_y_min=${titleDiag?.third ?: -1}|top_y_max=${titleDiag?.fourth ?: -1}")
+            append("|avatar_cnt=${titleDiag?.fifth ?: 0}|avatar_bad=${if (titleDiag?.sixth == true) 1 else 0}")
             if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
         }
     }
+
+    private fun voiceTitleDiagnostics(
+        root: AccessibilityNodeInfo,
+        chat: String,
+        expectedGroup: Boolean?,
+    ): Sextuple<String, Int, Int, Int, Int, Boolean> {
+        val m = resources.displayMetrics
+        val limit = (m.heightPixels * 0.15).toInt()
+        val r = Rect()
+        val texts = mutableListOf<Pair<String, Int>>()
+        TreeDumper.walk(root) { n ->
+            if (n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r) || r.top >= limit) return@walk
+            listOf(n.text?.toString(), n.contentDescription?.toString()).forEach { raw ->
+                val t = normalizeUiText(raw)
+                if (t.isNotEmpty()) texts += t to r.top
+            }
+        }
+        val topTexts = texts.map { it.first }
+        if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return Sextuple("group_marker", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
+        if (topTexts.any { titleNameMatches(it, chat) }) return Sextuple("ok", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
+        val avatars = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            n.getBoundsInScreen(r)
+            if (isOnScreenBounds(r) && r.centerX() < m.widthPixels / 2) extractAvatarOwner(n.contentDescription?.toString())?.let { avatars += normalizeUiText(it) }
+        }
+        val avatarBad = avatars.any { it != normalizeUiText(chat) }
+        val avatarOk = avatars.isNotEmpty() && !avatarBad && dmAvatarsMatchChat(emptyList(), avatars, chat)
+        return Sextuple(if (avatarOk) "ok" else if (avatars.isNotEmpty()) "avatar_mismatch" else if (texts.isEmpty()) "no_top_text" else "title_mismatch", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, avatars.size, avatarBad)
+    }
+
+    private data class Sextuple<A, B, C, D, E, F>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E, val sixth: F)
 
     /**
      * Return only bounded, fixed-label metadata for the bottom composer controls.
@@ -2118,9 +2156,9 @@ class BotAccessibilityService : AccessibilityService() {
             if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r) || r.top >= limit) return@walk
-            val txt = n.text?.toString()?.trim()
+            val txt = normalizeUiText(n.text?.toString())
             if (!txt.isNullOrEmpty()) allOnScreenTopBar.add(txt)
-            val descText = n.contentDescription?.toString()?.trim()
+            val descText = normalizeUiText(n.contentDescription?.toString())
             if (!descText.isNullOrEmpty() && descText != txt) allOnScreenTopBar.add(descText)
         }
         if (expectedGroup == false && dmHeaderRejectsGroup(allOnScreenTopBar)) {
@@ -2133,16 +2171,17 @@ class BotAccessibilityService : AccessibilityService() {
             val topBarTexts = mutableListOf<String>()
             TreeDumper.walk(root) { n ->
                 if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
-                val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
+                val t = normalizeUiText(n.text?.toString()).ifEmpty { normalizeUiText(n.contentDescription?.toString()) }
+                if (t.isEmpty()) return@walk
                 n.getBoundsInScreen(r)
                 if (isOnScreenBounds(r) && r.top < limit) {
-                    val txt = n.text?.toString()?.trim()
+                    val txt = normalizeUiText(n.text?.toString())
                     if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-                    val descText = n.contentDescription?.toString()?.trim()
+                    val descText = normalizeUiText(n.contentDescription?.toString())
                     if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
-                    if (titleNameMatches(t, chat)) hit = true
+                    if (titleNameMatches(normalizeUiText(n.text?.toString()), chat) || titleNameMatches(normalizeUiText(n.contentDescription?.toString()), chat)) hit = true
                 }
-                val desc = n.contentDescription?.toString()?.trim()
+                val desc = normalizeUiText(n.contentDescription?.toString())
                 if (isOnScreenBounds(r) && r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
                     headerBottom = r.bottom
                 }
@@ -2164,7 +2203,7 @@ class BotAccessibilityService : AccessibilityService() {
                 n.getBoundsInScreen(r)
                 if (!isOnScreenBounds(r)) return@walk
                 val text = n.text?.toString()?.trim()
-                if (!text.isNullOrEmpty() && r.centerY() < headerBottom) {
+                    if (!text.isNullOrEmpty() && r.centerY() < headerBottom && !isFixedNavigationLabel(text)) {
                     headerTexts.add(text)
                 }
                 if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
@@ -2310,9 +2349,9 @@ class BotAccessibilityService : AccessibilityService() {
             if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r) || r.top >= limit) return@walk
-            val txt = n.text?.toString()?.trim()
+            val txt = normalizeUiText(n.text?.toString())
             if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-            val descText = n.contentDescription?.toString()?.trim()
+            val descText = normalizeUiText(n.contentDescription?.toString())
             if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
             if ((descText == "更多信息" || descText == "Chat info") && r.bottom > 0) {
                 headerBottom = r.bottom
@@ -2326,8 +2365,8 @@ class BotAccessibilityService : AccessibilityService() {
                 if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
                 n.getBoundsInScreen(r)
                 if (!isOnScreenBounds(r)) return@walk
-                val txt = n.text?.toString()?.trim()
-                if (!txt.isNullOrEmpty() && r.centerY() < headerBottom) {
+                val txt = normalizeUiText(n.text?.toString())
+                if (txt.isNotEmpty() && r.centerY() < headerBottom && !isFixedNavigationLabel(txt)) {
                     headers.add(txt)
                 }
                 if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
