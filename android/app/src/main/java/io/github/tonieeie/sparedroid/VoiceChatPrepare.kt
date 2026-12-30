@@ -482,7 +482,7 @@ object VoiceChatPrepare {
             throw CmdError("voice_group_forbidden", "检测到群聊顶栏特征，严禁在群聊中准备语音发送")
         }
         if (cleanHeaders.isNotEmpty()) {
-            if (cleanHeaders.none { normalizeUiText(it) == cleanChat || it.startsWith("$cleanChat(") || it.startsWith("$cleanChat（") }) {
+            if (cleanHeaders.none { normalizeUiText(it) == cleanChat }) {
                 throw CmdError(
                     "confirm_mismatch",
                     "聊天顶栏标题与目标私聊「$cleanChat」不匹配（实际：${cleanHeaders.joinToString(" / ")}）"
@@ -490,7 +490,7 @@ object VoiceChatPrepare {
             }
             return
         }
-        if (cleanTopBar.any { normalizeUiText(it) == cleanChat || it.startsWith("$cleanChat(") || it.startsWith("$cleanChat（") }) {
+        if (cleanTopBar.any { normalizeUiText(it) == cleanChat }) {
             return
         }
         val nonNavTopBar = cleanTopBar.filter { !isFixedNavigationLabel(it) && it != cleanChat }

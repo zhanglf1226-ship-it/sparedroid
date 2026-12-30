@@ -141,6 +141,24 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun strictPrivateTitleRejectsParenthesizedDisplayNameAndEnglishNavigationFallbackWorks() {
+        val parenthesized = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("Alice(工作)"), topBar = listOf("Alice(工作)")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", parenthesized.code)
+
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("Back", "Chat info"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+    }
+
+    @Test
     fun rejectsGroupFlagEmptyChatAndNonWeChatPackage() {
         val groupErr = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.validateCommandArgs("0xFehling", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = true)
