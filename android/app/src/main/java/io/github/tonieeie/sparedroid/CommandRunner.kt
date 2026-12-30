@@ -492,11 +492,13 @@ object CommandRunner {
         } finally {
             // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
-            // prepare_voice_chat 成功时默认停留在已核验的私聊语音窗（return_home=false），失败则一律退回主屏。
+            // prepare_voice_chat 成功时默认停留在已核验的私聊语音窗（return_home=false），
+            // 除 local_identity_check 互斥拦截外，任何失败分支一律退回主屏/待命页。
             val explicitReturnHome: Boolean? = if (args.has("return_home") && !args.isNull("return_home")) {
-                args.getBoolean("return_home")
+                runCatching { args.getBoolean("return_home") }.getOrNull()
             } else null
-            if (VoiceChatPrepare.shouldReturnHome(
+            val skippedForLocalCheck = result.optString("error") == "local_identity_check"
+            if (!skippedForLocalCheck && VoiceChatPrepare.shouldReturnHome(
                     commandType = type,
                     touchedUi = touchedUi,
                     succeeded = result.optBoolean("ok"),

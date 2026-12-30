@@ -125,13 +125,34 @@ def test_prepare_voice_chat_api_rejects_groups_empty_chat_disallowed_and_disable
         bot_no_reply.prepare_voice_chat(TARGET_DM)
 
 
+def test_commands_dispatch_gate_enforces_allowlist_for_direct_db_inserts(make_bot):
+    # P0 regression: direct DB insert of a chat NOT in SPAREDROID_CHATS must be rejected before dispatch.
+    bot_restricted, _ = make_bot(chats=frozenset({"内部投研群"}))
+    unlisted_cmd = bot_restricted.store.enqueue(
+        "prepare_voice_chat",
+        {"chat": TARGET_DM, "app": WECHAT, "is_group": False, "allow_search": True, "return_home": False},
+        ttl_s=30,
+    )
+    assert bot_restricted.commands() == []
+    unlisted_row = bot_restricted.store.command(unlisted_cmd["id"])
+    assert unlisted_row is not None and unlisted_row["state"] == "failed"
+    assert json.loads(unlisted_row["result"])["error"] == "chat_not_allowed"
+
+
 def test_commands_dispatch_gate_blocks_unsafe_direct_db_prepare_voice_chat(make_bot):
-    # Bridge may enqueue directly into sparedroid.db even when SPAREDROID_CHATS only lists groups.
-    bot, _ = make_bot(chats=frozenset({"内部投研群"}), ignore_chats=frozenset({"黑名单联系人"}))
+    bot, _ = make_bot(
+        chats=frozenset({"内部投研群", TARGET_DM}),
+        ignore_chats=frozenset({"黑名单联系人"}),
+    )
 
     valid_cmd = bot.store.enqueue(
         "prepare_voice_chat",
         {"chat": TARGET_DM, "app": WECHAT, "is_group": False, "allow_search": True, "return_home": False},
+        ttl_s=30,
+    )
+    not_allowlisted_cmd = bot.store.enqueue(
+        "prepare_voice_chat",
+        {"chat": "未入白名单同事", "app": WECHAT, "is_group": False, "allow_search": True, "return_home": False},
         ttl_s=30,
     )
     group_cmd = bot.store.enqueue(
@@ -159,6 +180,7 @@ def test_commands_dispatch_gate_blocks_unsafe_direct_db_prepare_voice_chat(make_
     assert [c["id"] for c in dispatched] == [valid_cmd["id"]]
 
     for cid, expected_err in (
+        (not_allowlisted_cmd["id"], "chat_not_allowed"),
         (group_cmd["id"], "voice_group_forbidden"),
         (empty_cmd["id"], "chat_not_allowed"),
         (ignored_cmd["id"], "chat_not_allowed"),

@@ -469,8 +469,8 @@ class BotAccessibilityService : AccessibilityService() {
 
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         verifyTarget(root)
-        val input = findEditable(root)
-            ?: throw CmdError("no_input", "没找到输入框（可能处于语音输入模式）")
+        val input = ensureEditableForTextSend(root, ::verifyTarget)
+            ?: throw CmdError("no_input", "没找到输入框（语音模式自动切回键盘失败或无输入框）")
 
         input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         humanPause(350, 750)
@@ -1873,6 +1873,9 @@ class BotAccessibilityService : AccessibilityService() {
                     bounds = VoiceChatPrepare.UiBounds(r.left, r.top, r.right, r.bottom),
                     editable = n.isEditable,
                     visible = n.isVisibleToUser,
+                    clickable = n.isClickable,
+                    parentClickable = n.parent?.isClickable == true,
+                    className = n.className?.toString(),
                 )
             )
         }
@@ -1883,7 +1886,7 @@ class BotAccessibilityService : AccessibilityService() {
     private fun findVoiceHoldButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val m = resources.displayMetrics
         val (items, rawNodes) = collectComposerNodes(root)
-        val hit = VoiceChatPrepare.findVoiceHoldNode(items, m.heightPixels) ?: return null
+        val hit = VoiceChatPrepare.findVoiceHoldNode(items, m.heightPixels, m.widthPixels) ?: return null
         return rawNodes.getOrNull(hit.index)
     }
 
@@ -1893,6 +1896,54 @@ class BotAccessibilityService : AccessibilityService() {
         val (items, rawNodes) = collectComposerNodes(root)
         val hit = VoiceChatPrepare.findSwitchToVoiceNode(items, m.widthPixels, m.heightPixels) ?: return null
         return rawNodes.getOrNull(hit.index)
+    }
+
+    /** 查找左下角「切换到键盘」按钮（严格区分「切换到按住说话」）。 */
+    private fun findSwitchToKeyboardButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        val (items, rawNodes) = collectComposerNodes(root)
+        val hit = VoiceChatPrepare.findSwitchToKeyboardNode(items, m.widthPixels, m.heightPixels) ?: return null
+        return rawNodes.getOrNull(hit.index)
+    }
+
+    /**
+     * 发送文字前获取输入框：若聊天停留在「按住 说话」语音态，自动点左下角「切换到键盘」
+     * 并轮询等待最多 1500ms 重新获取可编辑输入框（期间复核窗口/标题不漂移）。
+     */
+    private fun ensureEditableForTextSend(
+        initialRoot: AccessibilityNodeInfo,
+        verifyTarget: (AccessibilityNodeInfo) -> Unit,
+    ): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        var latestRawNodes: List<AccessibilityNodeInfo> = emptyList()
+        var firstRead = true
+        return VoiceChatPrepare.ensureTextInputMode(
+            findEditableNow = {
+                val cur = if (firstRead) {
+                    firstRead = false
+                    initialRoot
+                } else {
+                    appRoot() ?: return@ensureTextInputMode null
+                }
+                verifyTarget(cur)
+                findEditable(cur)
+            },
+            readComposerState = {
+                val cur = appRoot() ?: initialRoot
+                verifyTarget(cur)
+                val (items, rawNodes) = collectComposerNodes(cur)
+                latestRawNodes = rawNodes
+                Triple(items, m.widthPixels, m.heightPixels)
+            },
+            clickNode = { node ->
+                val target = latestRawNodes.getOrNull(node.index) ?: return@ensureTextInputMode false
+                click(target)
+            },
+            waitForEditable = { timeoutMs, probe ->
+                waitFor(timeoutMs) { probe() }
+            },
+            timeoutMs = VoiceChatPrepare.DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS,
+        )
     }
 
     /** 聊天下行就绪判定：已有可编辑输入框或已处于「按住 说话」语音态。 */

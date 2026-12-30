@@ -17,12 +17,18 @@ class VoiceChatPrepareTest {
         right: Int = 900,
         bottom: Int = 2554,
         pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+        clickable: Boolean = true,
+        parentClickable: Boolean = false,
+        className: String? = "android.widget.Button",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
         packageName = pkg,
         text = text,
         contentDescription = desc,
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+        clickable = clickable,
+        parentClickable = parentClickable,
+        className = className,
     )
 
     private fun switchToVoiceNode(
@@ -33,12 +39,18 @@ class VoiceChatPrepareTest {
         right: Int = 136,
         bottom: Int = 2554,
         pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+        clickable: Boolean = true,
+        parentClickable: Boolean = false,
+        className: String? = "android.widget.ImageButton",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
         packageName = pkg,
         text = null,
         contentDescription = desc,
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+        clickable = clickable,
+        parentClickable = parentClickable,
+        className = className,
     )
 
     private fun switchToKeyboardNode(
@@ -48,12 +60,18 @@ class VoiceChatPrepareTest {
         top: Int = 2420,
         right: Int = 136,
         bottom: Int = 2554,
+        clickable: Boolean = true,
+        parentClickable: Boolean = false,
+        className: String? = "android.widget.ImageButton",
     ) = VoiceChatPrepare.ComposerNode(
         index = index,
         packageName = VoiceChatPrepare.WECHAT_PACKAGE,
         text = null,
         contentDescription = desc,
         bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+        clickable = clickable,
+        parentClickable = parentClickable,
+        className = className,
     )
 
     private fun snapshot(
@@ -93,7 +111,7 @@ class VoiceChatPrepareTest {
     }
 
     @Test
-    fun rejectsGroupHeaderWithMemberCountSuffix() {
+    fun rejectsGroupHeaderWithMemberCountSuffixAndGroupFeatureMarkers() {
         for (title in listOf("0xFehling(3)", "0xFehling（12）", "投研群(8)")) {
             val err = assertThrows(CmdError::class.java) {
                 VoiceChatPrepare.verifyPrivateChatWindow(
@@ -114,6 +132,28 @@ class VoiceChatPrepareTest {
             )
         }
         assertEquals("voice_group_forbidden", splitErr.code)
+
+        // P0 regression: group-specific markers in header/topBar (even without "(N)") must hard-reject.
+        for (marker in listOf("群成员", "群公告", "群聊名称", "Group Members", "Group Notice")) {
+            val markerErr = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyPrivateChatWindow(
+                    snapshot(
+                        headers = listOf("0xFehling", marker),
+                        topBar = listOf("0xFehling", marker, "返回"),
+                    ),
+                    expectedChat = "0xFehling",
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("voice_group_forbidden", markerErr.code)
+        }
+
+        // Normal 1:1 DM top-right icons ("更多信息" / "聊天信息") must NOT cause false rejection.
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = listOf("0xFehling"), topBar = listOf("0xFehling", "返回", "更多信息", "聊天信息")),
+            expectedChat = "0xFehling",
+            expectedWindowId = 42,
+        )
     }
 
     @Test
@@ -172,15 +212,70 @@ class VoiceChatPrepareTest {
     }
 
     @Test
-    fun composerReadyAcceptsExistingVoiceModeAndIgnoresMessageBubbles() {
-        val midScreenBubble = holdNode(index = 0, text = "按住 说话", top = 1100, bottom = 1200)
-        assertFalse(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = listOf(midScreenBubble), screenHeight = screenH))
-        assertNull(VoiceChatPrepare.findVoiceHoldNode(listOf(midScreenBubble), screenH))
+    fun composerReadyAndButtonFindersIgnoreMessageBubblesEvenNearBottom() {
+        // Unclickable message bubble in chat list saying "按住说话" (even near bottom) must NEVER match.
+        val chatBubbleMid = holdNode(
+            index = 0,
+            text = "按住 说话",
+            top = 1100,
+            bottom = 1200,
+            clickable = false,
+            parentClickable = false,
+            className = "android.widget.TextView",
+        )
+        val chatBubbleNearBottom = holdNode(
+            index = 1,
+            text = "按住说话",
+            left = 180,
+            top = 2280,
+            right = 620,
+            bottom = 2380,
+            clickable = false,
+            parentClickable = false,
+            className = "android.widget.TextView",
+        )
+        val chatBubbleAboveComposerBand = holdNode(
+            index = 2,
+            text = "按住说话",
+            left = 180,
+            top = 2150,
+            right = 900,
+            bottom = 2250,
+            clickable = true,
+            className = "android.widget.TextView",
+        )
+        val fakeSwitchBubble = VoiceChatPrepare.ComposerNode(
+            index = 3,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = "切换到按住说话",
+            contentDescription = null,
+            bounds = VoiceChatPrepare.UiBounds(20, 2300, 320, 2400),
+            clickable = false,
+            parentClickable = false,
+            className = "android.widget.TextView",
+        )
 
-        val bottomHold = holdNode(index = 1, text = "按住 说话", top = 2420, bottom = 2554)
-        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = listOf(midScreenBubble, bottomHold), screenHeight = screenH))
-        assertEquals(bottomHold, VoiceChatPrepare.findVoiceHoldNode(listOf(midScreenBubble, bottomHold), screenH))
-        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = true, nodes = emptyList(), screenHeight = screenH))
+        val spoofOnly = listOf(chatBubbleMid, chatBubbleNearBottom, chatBubbleAboveComposerBand, fakeSwitchBubble)
+        assertFalse(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = spoofOnly, screenHeight = screenH, screenWidth = screenW))
+        assertNull(VoiceChatPrepare.findVoiceHoldNode(spoofOnly, screenH, screenW))
+        assertNull(VoiceChatPrepare.findSwitchToVoiceNode(spoofOnly, screenW, screenH))
+
+        // Real clickable bottom-bar button MUST be selected over message bubbles.
+        val realBottomHold = holdNode(
+            index = 4,
+            text = "按住 说话",
+            left = 180,
+            top = 2420,
+            right = 900,
+            bottom = 2554,
+            clickable = false,
+            parentClickable = true,
+            className = "android.widget.TextView",
+        )
+        val withReal = spoofOnly + realBottomHold
+        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = withReal, screenHeight = screenH, screenWidth = screenW))
+        assertEquals(realBottomHold, VoiceChatPrepare.findVoiceHoldNode(withReal, screenH, screenW))
+        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = true, nodes = emptyList(), screenHeight = screenH, screenWidth = screenW))
     }
 
     @Test
@@ -195,11 +290,69 @@ class VoiceChatPrepareTest {
         assertTrue(VoiceChatPrepare.isVoiceHoldLabel("按住 说话"))
         assertTrue(VoiceChatPrepare.isVoiceHoldLabel("按住说话"))
 
+        assertTrue(VoiceChatPrepare.isSwitchToKeyboardLabel("切换到键盘"))
+        assertTrue(VoiceChatPrepare.isSwitchToKeyboardLabel("切换为键盘"))
+        assertTrue(VoiceChatPrepare.isSwitchToKeyboardLabel("Switch to keyboard"))
+        assertFalse(VoiceChatPrepare.isSwitchToKeyboardLabel("切换到按住说话"))
+        assertFalse(VoiceChatPrepare.isSwitchToKeyboardLabel("Switch to voice"))
+
         val nodes = listOf(switchToKeyboardNode(index = 0), switchToVoiceNode(index = 1))
-        val found = VoiceChatPrepare.findSwitchToVoiceNode(nodes, screenW, screenH)
-        assertNotNull(found)
-        assertEquals(1, found!!.index)
+        val foundVoice = VoiceChatPrepare.findSwitchToVoiceNode(nodes, screenW, screenH)
+        assertNotNull(foundVoice)
+        assertEquals(1, foundVoice!!.index)
+        val foundKb = VoiceChatPrepare.findSwitchToKeyboardNode(nodes, screenW, screenH)
+        assertNotNull(foundKb)
+        assertEquals(0, foundKb!!.index)
         assertNull(VoiceChatPrepare.findSwitchToVoiceNode(listOf(switchToKeyboardNode(index = 0)), screenW, screenH))
+        assertNull(VoiceChatPrepare.findSwitchToKeyboardNode(listOf(switchToVoiceNode(index = 1)), screenW, screenH))
+    }
+
+    @Test
+    fun autoSwitchesBackFromVoiceModeToKeyboardForTextSending() {
+        var inVoiceMode = true
+        var clickedIdx = -1
+        var waitedMs = -1L
+        val kbBtn = switchToKeyboardNode(index = 9)
+        val holdBtn = holdNode(index = 10)
+
+        val editable = VoiceChatPrepare.ensureTextInputMode(
+            findEditableNow = { if (inVoiceMode) null else "FAKE_EDIT_TEXT" },
+            readComposerState = { Triple(listOf(kbBtn, holdBtn), screenW, screenH) },
+            clickNode = { node ->
+                clickedIdx = node.index
+                inVoiceMode = false
+                true
+            },
+            waitForEditable = { timeoutMs, probe ->
+                waitedMs = timeoutMs
+                probe()
+            },
+        )
+        assertEquals("FAKE_EDIT_TEXT", editable)
+        assertEquals(9, clickedIdx)
+        assertEquals(1_500L, waitedMs)
+
+        // When no hold button exists (not in voice mode), do not click anything and return null.
+        var clicksWhenNotVoice = 0
+        val missing = VoiceChatPrepare.ensureTextInputMode<String>(
+            findEditableNow = { null },
+            readComposerState = { Triple(listOf(kbBtn), screenW, screenH) },
+            clickNode = { clicksWhenNotVoice++; true },
+            waitForEditable = { _, probe -> probe() },
+        )
+        assertNull(missing)
+        assertEquals(0, clicksWhenNotVoice)
+
+        // When already in text mode, return immediately without clicking switch.
+        var clicksWhenText = 0
+        val alreadyText = VoiceChatPrepare.ensureTextInputMode(
+            findEditableNow = { "EXISTING_EDIT" },
+            readComposerState = { Triple(listOf(kbBtn, holdBtn), screenW, screenH) },
+            clickNode = { clicksWhenText++; true },
+            waitForEditable = { _, probe -> probe() },
+        )
+        assertEquals("EXISTING_EDIT", alreadyText)
+        assertEquals(0, clicksWhenText)
     }
 
     @Test
@@ -332,22 +485,22 @@ class VoiceChatPrepareTest {
     }
 
     @Test
-    fun commandRunnerReturnHomePolicyStaysOnSuccessAndExitsOnFailure() {
+    fun commandRunnerReturnHomePolicyStaysOnSuccessAndAlwaysExitsOnFailure() {
         // prepare_voice_chat succeeded -> default stay open (false)
         assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = null))
         assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = false))
         assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = true))
 
-        // prepare_voice_chat failed -> ALWAYS return home even when return_home=false was passed!
+        // prepare_voice_chat failed -> ALWAYS return home, even on early failure (touchedUi=false) or return_home=false!
         assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = false, explicitReturnHome = false))
         assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = false, explicitReturnHome = null))
+        assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = false, succeeded = false, explicitReturnHome = false))
+        assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = false, succeeded = false, explicitReturnHome = null))
 
-        // Untouched UI (e.g. rejected before opening chat) -> do not navigate
-        assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = false, succeeded = false, explicitReturnHome = false))
-
-        // Other commands keep existing default=true behavior
+        // Other commands keep existing default=true (when touchedUi=true) and false (when touchedUi=false)
         assertTrue(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = true, explicitReturnHome = null))
         assertFalse(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = true, explicitReturnHome = false))
         assertTrue(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = false, explicitReturnHome = null))
+        assertFalse(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = false, succeeded = false, explicitReturnHome = null))
     }
 }

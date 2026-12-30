@@ -383,8 +383,8 @@ class Bot:
         chat = str(args.get("chat") or "").strip()
         if not chat:
             return ("chat_not_allowed", "prepare_voice_chat requires a non-empty chat")
-        if chat in self.cfg.ignore_chats:
-            return ("chat_not_allowed", f"{chat!r} is in SPAREDROID_IGNORE_CHATS")
+        if not self.cfg.works_in(chat):
+            return ("chat_not_allowed", f"{chat!r} is not allowed by SPAREDROID_CHATS")
         app = str(args.get("app") or WECHAT).strip() or WECHAT
         if app != WECHAT or app not in self.cfg.apps:
             return ("not_allowed_app", f"{app} is not allowed for prepare_voice_chat")

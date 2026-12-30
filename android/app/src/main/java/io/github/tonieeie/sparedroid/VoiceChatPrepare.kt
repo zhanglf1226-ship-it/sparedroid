@@ -3,14 +3,32 @@ package io.github.tonieeie.sparedroid
 /**
  * 受控语音定窗（`prepare_voice_chat`）纯 Kotlin 核心逻辑与安全红线。
  *
- * 刻意不依赖 Android Framework 类型，保证全部防误发规则、按钮识别、切态状态机与
- * `return_home` 决策都可在本地 JVM 单测中逐分支验证。
+ * 刻意不依赖 Android Framework 类型，保证全部防误发规则、按钮识别、切态状态机、
+ * 语音态自动切回文字输入态以及 `return_home` 决策都可在本地 JVM 单测中逐分支验证。
  */
 object VoiceChatPrepare {
     const val WECHAT_PACKAGE = "com.tencent.mm"
     const val DEFAULT_SWITCH_TIMEOUT_MS = 2_000L
+    const val DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS = 1_500L
 
     private val WHITESPACE_RE = Regex("""\s+""")
+
+    /** 微信群聊主界面顶栏或顶部横幅中的明确群专属特征（不包含正常单聊的「更多信息」/「聊天信息」）。 */
+    private val GROUP_HEADER_MARKERS = listOf(
+        "群成员",
+        "群公告",
+        "群聊名称",
+        "群管理",
+        "群待办",
+        "群直播",
+        "群接龙",
+        "Group Members",
+        "Group Notice",
+        "Group Name",
+        "Group Info",
+    )
+
+    private val BUTTON_SIMPLE_CLASSES = setOf("Button", "ImageButton")
 
     data class UiBounds(
         val left: Int,
@@ -34,7 +52,16 @@ object VoiceChatPrepare {
         val bounds: UiBounds,
         val editable: Boolean = false,
         val visible: Boolean = true,
-    )
+        val clickable: Boolean = false,
+        val parentClickable: Boolean = false,
+        val className: String? = null,
+    ) {
+        val simpleClassName: String
+            get() = className?.substringAfterLast('.')?.trim().orEmpty()
+
+        val isActionableComposerControl: Boolean
+            get() = clickable || parentClickable || simpleClassName in BUTTON_SIMPLE_CLASSES
+    }
 
     data class WindowSnapshot(
         val windowId: Int,
@@ -88,6 +115,16 @@ object VoiceChatPrepare {
     fun normalizeLabel(raw: String?): String =
         if (raw.isNullOrEmpty()) "" else WHITESPACE_RE.replace(raw, "").trim()
 
+    /** 检测顶栏/顶部文案是否包含群人数后缀 `(N)` 或明确群聊专属特征文案。 */
+    fun hasGroupMarker(texts: List<String>): Boolean =
+        texts.any { raw ->
+            val t = raw.trim()
+            t.isNotEmpty() && (
+                hasGroupMemberCount(t) ||
+                    GROUP_HEADER_MARKERS.any { marker -> t.contains(marker, ignoreCase = true) }
+                )
+        }
+
     /** 精确识别微信底栏「按住 说话」按钮，排除「切换到按住说话」等切换图标。 */
     fun isVoiceHoldLabel(raw: String?): Boolean {
         val trimmed = raw?.trim().orEmpty()
@@ -111,24 +148,54 @@ object VoiceChatPrepare {
         return "switch to" in lower && "voice" in lower
     }
 
+    /** 精确识别左下角「切换到键盘」图标，严格排除「切换到按住说话」图标。 */
+    fun isSwitchToKeyboardLabel(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase()
+        val norm = normalizeLabel(trimmed)
+        if ("按住说话" in norm || "voice" in lower) return false
+        if ("切换到键盘" in norm || "切换为键盘" in norm) return true
+        if ("切换" in norm && "键盘" in norm) return true
+        if (lower == "switch to keyboard") return true
+        return "switch to" in lower && "keyboard" in lower
+    }
+
     private fun isExactHoldLabel(raw: String?): Boolean {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.equals("Hold to Talk", ignoreCase = true)) return true
         return normalizeLabel(trimmed) == "按住说话"
     }
 
+    private fun isInStrictBottomComposerBand(bounds: UiBounds, screenHeight: Int): Boolean {
+        if (screenHeight <= 0) return true
+        val minTop = (screenHeight * 0.85).toInt()
+        val maxHeight = (screenHeight * 0.14).toInt().coerceAtLeast(1)
+        return bounds.top >= minTop && bounds.height <= maxHeight
+    }
+
     /**
      * 在底部输入栏定位「按住 说话」按钮。
-     * 仅扫描屏幕底部区域（>= 72% 屏高），防止聊天记录中出现“按住 说话”文字气泡造成误匹配。
+     * 严格约束：
+     * 1. 位于最底部输入栏带（`top >= 85% 屏高` 且高度 `<= 14% 屏高`）；
+     * 2. 节点本身或其直接父容器可点击，或属于 Button/ImageButton 控件（排除聊天消息气泡）；
+     * 3. 宽度不小于屏宽 25%（排除小芯片/窄消息气泡）；
+     * 4. 优先精确匹配、更靠底部（`centerY` 最大）、面积更大。
      */
-    fun findVoiceHoldNode(nodes: List<ComposerNode>, screenHeight: Int): ComposerNode? {
-        val minCenterY = if (screenHeight > 0) (screenHeight * 0.72).toInt() else 0
+    fun findVoiceHoldNode(
+        nodes: List<ComposerNode>,
+        screenHeight: Int,
+        screenWidth: Int = 0,
+    ): ComposerNode? {
+        val minWidth = if (screenWidth > 0) (screenWidth * 0.25).toInt() else 0
         val exact = mutableListOf<ComposerNode>()
         val relaxed = mutableListOf<ComposerNode>()
         for (node in nodes) {
             if (!node.visible || node.editable || node.bounds.isEmpty) continue
             if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-            if (node.bounds.centerY < minCenterY) continue
+            if (!node.isActionableComposerControl) continue
+            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+            if (node.bounds.width < minWidth) continue
             val labels = listOf(node.text, node.contentDescription)
             when {
                 labels.any(::isExactHoldLabel) -> exact.add(node)
@@ -139,47 +206,80 @@ object VoiceChatPrepare {
         return pool.maxWithOrNull(compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area }))
     }
 
-    /**
-     * 在底部输入栏左下角定位「切换到按住说话」图标。
-     * 允许软键盘弹起时输入栏位于下半屏（>= 45% 屏高），优先左半屏与更靠近底部的节点。
-     */
-    fun findSwitchToVoiceNode(
+    private fun findBottomLeftSwitchNode(
         nodes: List<ComposerNode>,
         screenWidth: Int,
         screenHeight: Int,
+        matcher: (String?) -> Boolean,
     ): ComposerNode? {
-        val minCenterY = if (screenHeight > 0) (screenHeight * 0.45).toInt() else 0
-        val halfWidth = if (screenWidth > 0) screenWidth / 2 else Int.MAX_VALUE
+        val maxCenterX = if (screenWidth > 0) (screenWidth * 0.35).toInt() else Int.MAX_VALUE
+        val maxWidth = if (screenWidth > 0) (screenWidth * 0.30).toInt() else Int.MAX_VALUE
         val matches = mutableListOf<ComposerNode>()
         for (node in nodes) {
             if (!node.visible || node.editable || node.bounds.isEmpty) continue
             if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-            if (node.bounds.centerY < minCenterY) continue
-            if (isSwitchToVoiceLabel(node.contentDescription) || isSwitchToVoiceLabel(node.text)) {
+            if (!node.isActionableComposerControl) continue
+            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+            if (node.bounds.centerX > maxCenterX || node.bounds.width > maxWidth) continue
+            if (matcher(node.contentDescription) || matcher(node.text)) {
                 matches.add(node)
             }
         }
         return matches.maxWithOrNull(
-            compareBy<ComposerNode>(
-                { if (it.bounds.centerX <= halfWidth) 1 else 0 },
-                { it.bounds.centerY },
-                { it.bounds.area },
-            )
+            compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area })
         )
     }
+
+    /** 在底部输入栏左下角定位「切换到按住说话」图标（严格排除消息气泡与「切换到键盘」）。 */
+    fun findSwitchToVoiceNode(
+        nodes: List<ComposerNode>,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): ComposerNode? = findBottomLeftSwitchNode(nodes, screenWidth, screenHeight, ::isSwitchToVoiceLabel)
+
+    /** 在底部输入栏左下角定位「切换到键盘」图标（严格排除消息气泡与「切换到按住说话」）。 */
+    fun findSwitchToKeyboardNode(
+        nodes: List<ComposerNode>,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): ComposerNode? = findBottomLeftSwitchNode(nodes, screenWidth, screenHeight, ::isSwitchToKeyboardLabel)
 
     /** 聊天下行就绪判定：存在唯一输入框或已处于「按住 说话」态。 */
     fun isChatComposerReady(
         hasEditable: Boolean,
         nodes: List<ComposerNode>,
         screenHeight: Int,
-    ): Boolean = hasEditable || findVoiceHoldNode(nodes, screenHeight) != null
+        screenWidth: Int = 0,
+    ): Boolean = hasEditable || findVoiceHoldNode(nodes, screenHeight, screenWidth) != null
+
+    /**
+     * 发送文字前的自动态切回：若当前无输入框但底栏处于「按住 说话」态，
+     * 自动点击左下角「切换到键盘」并轮询等待最多 [timeoutMs] 重新获取输入框。
+     */
+    fun <E> ensureTextInputMode(
+        findEditableNow: () -> E?,
+        readComposerState: () -> Triple<List<ComposerNode>, Int, Int>,
+        clickNode: (ComposerNode) -> Boolean,
+        waitForEditable: (timeoutMs: Long, probe: () -> E?) -> E?,
+        timeoutMs: Long = DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS,
+    ): E? {
+        findEditableNow()?.let { return it }
+        val (nodes, screenW, screenH) = readComposerState()
+        if (findVoiceHoldNode(nodes, screenH, screenW) == null) {
+            return null
+        }
+        val switchToKb = findSwitchToKeyboardNode(nodes, screenW, screenH) ?: return null
+        if (!clickNode(switchToKb)) {
+            return null
+        }
+        return waitForEditable(timeoutMs) { findEditableNow() }
+    }
 
     /**
      * 强核验当前窗口属于目标微信 1:1 私聊：
      * 1. 包名必须精确为 `com.tencent.mm`；
      * 2. 若给定 `expectedWindowId`，窗口编号不得漂移；
-     * 3. 顶栏出现群人数后缀 `(N)` 一律硬拒绝（`voice_group_forbidden`）；
+     * 3. 顶栏出现群人数后缀 `(N)` 或明确群特征文案（如「群成员」「群公告」「群聊名称」）一律硬拒绝（`voice_group_forbidden`）；
      * 4. 若顶栏可见标题非空，必须存在与 `expectedChat` 完全相等的标题（不允许截短前缀匹配）；
      * 5. 若微信 8.0.52+ 隐藏了 1:1 顶栏标题 TextView，仅在顶栏无其他标题且左侧来信头像全属于目标私聊时放行。
      */
@@ -207,8 +307,8 @@ object VoiceChatPrepare {
         val cleanHeaders = snapshot.headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
         val cleanTopBar = snapshot.topBarTexts.map { it.trim() }.filter { it.isNotEmpty() }
 
-        if (dmHeaderRejectsGroup(cleanHeaders) || dmHeaderRejectsGroup(cleanTopBar)) {
-            throw CmdError("voice_group_forbidden", "检测到群聊人数后缀，严禁在群聊中准备语音发送")
+        if (hasGroupMarker(cleanHeaders) || hasGroupMarker(cleanTopBar)) {
+            throw CmdError("voice_group_forbidden", "检测到群聊顶栏特征，严禁在群聊中准备语音发送")
         }
         if (cleanHeaders.isNotEmpty()) {
             if (cleanHeaders.none { it == cleanChat }) {
@@ -280,7 +380,11 @@ object VoiceChatPrepare {
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
         verifyPrivateChatWindow(initialSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
 
-        val existingHold = findVoiceHoldNode(initialSnap.composerNodes, initialSnap.screenHeight)
+        val existingHold = findVoiceHoldNode(
+            initialSnap.composerNodes,
+            initialSnap.screenHeight,
+            initialSnap.screenWidth,
+        )
         if (existingHold == null) {
             val switchBtn = findSwitchToVoiceNode(
                 initialSnap.composerNodes,
@@ -297,7 +401,7 @@ object VoiceChatPrepare {
                 if (cur.packageName != WECHAT_PACKAGE || cur.windowId != openedWindowId) {
                     return@waitForHold null
                 }
-                findVoiceHoldNode(cur.composerNodes, cur.screenHeight)
+                findVoiceHoldNode(cur.composerNodes, cur.screenHeight, cur.screenWidth)
             }
             if (appeared == null) {
                 throw CmdError(
@@ -312,8 +416,11 @@ object VoiceChatPrepare {
             ?: throw CmdError("not_target_app", "二次核验时前台已离开微信窗口")
         verifyPrivateChatWindow(finalSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
 
-        val finalHold = findVoiceHoldNode(finalSnap.composerNodes, finalSnap.screenHeight)
-            ?: throw CmdError("voice_button_not_found", "二次核验时未找到「按住 说话」按钮")
+        val finalHold = findVoiceHoldNode(
+            finalSnap.composerNodes,
+            finalSnap.screenHeight,
+            finalSnap.screenWidth,
+        ) ?: throw CmdError("voice_button_not_found", "二次核验时未找到「按住 说话」按钮")
 
         return buildReceipt(
             verifiedTitle = cleanChat,
@@ -326,9 +433,9 @@ object VoiceChatPrepare {
 
     /**
      * `CommandRunner.finally` 退回主屏策略：
+     * - `prepare_voice_chat` 只要失败（`!succeeded`），无论 `touchedUi` 或 `return_home` 如何，一律返回 `true` 退回主屏/待命页；
      * - `prepare_voice_chat` 成功时默认停留在已核验的语音窗（`false`），除非显式传 `return_home=true`；
-     * - `prepare_voice_chat` 失败时一律退回主屏（`true`），绝不停留在未核验或错误窗口；
-     * - 其他指令保持既有默认行为（`true`）。
+     * - 其他指令保持既有默认行为（`touchedUi` 且默认 `true`）。
      */
     fun shouldReturnHome(
         commandType: String,
@@ -336,10 +443,10 @@ object VoiceChatPrepare {
         succeeded: Boolean,
         explicitReturnHome: Boolean?,
     ): Boolean {
-        if (!touchedUi) return false
         if (commandType == "prepare_voice_chat") {
             return if (!succeeded) true else (explicitReturnHome ?: false)
         }
+        if (!touchedUi) return false
         return explicitReturnHome ?: true
     }
 }
