@@ -71,6 +71,69 @@ object VoiceChatPrepare {
         val hasInteractiveUi: Boolean,
     )
 
+    data class WindowCandidate(
+        val index: Int,
+        val windowId: Int,
+        val packageName: String?,
+        val isApplicationWindow: Boolean,
+        val isActiveOrFocused: Boolean,
+        val nodeCount: Int,
+        val visibleTextCount: Int,
+        val isTargetChatReady: Boolean,
+        val isOnWechatHome: Boolean,
+        val hasInteractiveUi: Boolean,
+    ) {
+        fun toLaunchState(): LaunchWindowState = LaunchWindowState(
+            windowId = windowId,
+            packageName = packageName,
+            isActiveOrFocused = isActiveOrFocused || isApplicationWindow,
+            visibleTextCount = visibleTextCount,
+            isTargetChatReady = isTargetChatReady,
+            isOnWechatHome = isOnWechatHome,
+            hasInteractiveUi = hasInteractiveUi,
+        )
+    }
+
+    /**
+     * 判断多窗口候选之一是否为已渲染的目标应用真实窗口（排除其他包与节点稀少的空壳/闪屏窗口）。
+     */
+    fun isRenderedTargetCandidate(
+        candidate: WindowCandidate,
+        targetPackage: String = WECHAT_PACKAGE,
+    ): Boolean {
+        if (candidate.packageName != targetPackage) return false
+        if (candidate.nodeCount <= 0) return false
+        return candidate.isTargetChatReady ||
+            candidate.isOnWechatHome ||
+            candidate.hasInteractiveUi ||
+            candidate.visibleTextCount >= MIN_RENDERED_TEXT_NODES
+    }
+
+    /**
+     * 从无障碍多窗口候选（`windows` + `rootInActiveWindow`）中选出最可信的目标应用主窗口。
+     *
+     * Android 14–16 上 `rootInActiveWindow` 常滞后指向 `com.android.systemui` / `launcher3` / 叠层，
+     * 且微信 8.x 前台常同时存在多层 `TYPE_APPLICATION` 窗口（如空壳/浮层 + 真实主窗）。
+     * 本函数绝不因其他包占焦而短路，仅在完全没有任何已渲染的目标包窗口时返回 `null`。
+     */
+    fun selectBestTargetWindow(
+        candidates: List<WindowCandidate>,
+        targetPackage: String = WECHAT_PACKAGE,
+    ): WindowCandidate? =
+        candidates
+            .filter { isRenderedTargetCandidate(it, targetPackage) }
+            .maxWithOrNull(
+                compareBy<WindowCandidate>(
+                    { if (it.isTargetChatReady) 1 else 0 },
+                    { if (it.isOnWechatHome) 1 else 0 },
+                    { if (it.hasInteractiveUi) 1 else 0 },
+                    { if (it.isApplicationWindow) 1 else 0 },
+                    { it.visibleTextCount },
+                    { it.nodeCount },
+                    { if (it.isActiveOrFocused) 1 else 0 },
+                )
+            )
+
     /**
      * 校验目标应用是否已真正拉起到前台并完成首帧渲染。
      * 明确排除桌面 (`com.android.launcher3`)、后台非活跃窗口与节点数极少的启动闪屏壳，

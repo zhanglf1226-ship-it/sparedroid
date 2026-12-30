@@ -685,4 +685,126 @@ class VoiceChatPrepareTest {
         }
         assertEquals("launch_timeout", timeoutErr.code)
     }
+
+    @Test
+    fun selectsRealWeChatMainWindowAcrossMultiLayerWindowsEvenWhenActiveWindowLagsOnSystemUiOrLauncher() {
+        // Android 16 real-device scenario:
+        // rootInActiveWindow lags on com.android.systemui or com.android.launcher3,
+        // while windows[] holds multiple com.tencent.mm TYPE_APPLICATION layers:
+        // layer=0 active/focused empty shell (2 nodes) + layer=1 real populated WeChat main window (68 nodes).
+        val systemUiActive = VoiceChatPrepare.WindowCandidate(
+            index = 0,
+            windowId = 10,
+            packageName = "com.android.systemui",
+            isApplicationWindow = false,
+            isActiveOrFocused = true,
+            nodeCount = 24,
+            visibleTextCount = 8,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = true,
+        )
+        val launcherActive = VoiceChatPrepare.WindowCandidate(
+            index = 1,
+            windowId = 11,
+            packageName = "com.android.launcher3",
+            isApplicationWindow = true,
+            isActiveOrFocused = true,
+            nodeCount = 40,
+            visibleTextCount = 15,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = true,
+        )
+        val wechatEmptyShellLayer0 = VoiceChatPrepare.WindowCandidate(
+            index = 2,
+            windowId = 20,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isApplicationWindow = true,
+            isActiveOrFocused = true,
+            nodeCount = 2,
+            visibleTextCount = 1,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = false,
+        )
+        val wechatRealMainLayer1 = VoiceChatPrepare.WindowCandidate(
+            index = 3,
+            windowId = 21,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isApplicationWindow = true,
+            isActiveOrFocused = false,
+            nodeCount = 68,
+            visibleTextCount = 18,
+            isTargetChatReady = false,
+            isOnWechatHome = true,
+            hasInteractiveUi = true,
+        )
+
+        // Pure launcher3 + empty WeChat shell -> must NOT mistake launcher3/shell for ready WeChat.
+        assertNull(
+            VoiceChatPrepare.selectBestTargetWindow(
+                listOf(systemUiActive, launcherActive, wechatEmptyShellLayer0),
+                VoiceChatPrepare.WECHAT_PACKAGE,
+            )
+        )
+
+        // Multi-layer WeChat with lagging SystemUI/Launcher active window -> selects real layer=1 main window.
+        val chosen = VoiceChatPrepare.selectBestTargetWindow(
+            listOf(systemUiActive, launcherActive, wechatEmptyShellLayer0, wechatRealMainLayer1),
+            VoiceChatPrepare.WECHAT_PACKAGE,
+        )
+        assertNotNull(chosen)
+        assertEquals(21, chosen!!.windowId)
+        assertTrue(VoiceChatPrepare.isWechatLaunchReady(chosen.toLaunchState(), VoiceChatPrepare.WECHAT_PACKAGE))
+
+        // Full prepareVoiceChat succeeds immediately without even needing fallback launch when real layer=1 exists.
+        var launchInvocations = 0
+        var inVoiceMode = false
+        val switchBtn = switchToVoiceNode(index = 4)
+        val holdBtn = holdNode(index = 5, left = 180, top = 2420, right = 900, bottom = 2554)
+
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { _, cleanApp ->
+                val state = VoiceChatPrepare.ensureAppInForeground(
+                    targetPackage = cleanApp,
+                    primaryLaunch = { launchInvocations++ },
+                    fallbackLaunch = { launchInvocations++ },
+                    readForegroundState = {
+                        VoiceChatPrepare.selectBestTargetWindow(
+                            listOf(systemUiActive, launcherActive, wechatEmptyShellLayer0, wechatRealMainLayer1),
+                            cleanApp,
+                        )?.toLaunchState()
+                    },
+                    waitForReady = { _, probe -> probe() },
+                )
+                assertEquals(21, state.windowId)
+                21
+            },
+            readWindow = {
+                if (inVoiceMode) {
+                    snapshot(windowId = 21, headers = listOf("0xFehling"), nodes = listOf(switchToKeyboardNode(), holdBtn))
+                } else {
+                    snapshot(windowId = 21, headers = listOf("0xFehling"), nodes = listOf(switchBtn))
+                }
+            },
+            clickNode = {
+                inVoiceMode = true
+                true
+            },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_630_000_750L },
+        )
+
+        assertEquals(0, launchInvocations)
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, receipt.packageName)
+        assertFalse(receipt.isGroup)
+        assertEquals(540, receipt.holdX)
+        assertEquals(2487, receipt.holdY)
+        assertEquals("540,2487", receipt.holdCoords)
+        assertEquals(21, receipt.windowId)
+        assertEquals(1_798_630_000.75, receipt.preparedAtSec, 0.001)
+    }
 }

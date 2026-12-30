@@ -14,6 +14,7 @@
 
     <!-- 能看到并拉起"有桌面图标的应用"（launch 指令用）；不需要 QUERY_ALL_PACKAGES。 -->
     <queries>
+        <package android:name="com.tencent.mm" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
