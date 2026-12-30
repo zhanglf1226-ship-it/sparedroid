@@ -385,24 +385,67 @@ class BotAccessibilityService : AccessibilityService() {
                 .maxByOrNull { countNodes(it) }
         }.getOrNull()
         val cleanChat = targetChat?.trim().orEmpty()
-        val titleOk = if (targetRoot != null && cleanChat.isNotEmpty()) {
-            runCatching { titleMatches(targetRoot, cleanChat, expectedGroup) }.getOrDefault(false)
-        } else false
+        val titleEval = targetRoot?.let { evaluateTitleMatch(it, cleanChat, expectedGroup) }
+            ?: TitleMatchEvaluation(false, if (cleanChat.isEmpty()) "rej_no_top_text" else "rej_not_wechat", 0, -1, -1, 0, false, 0)
+        val titleOk = titleEval.matched
         val editable = targetRoot?.let { runCatching { findEditable(it) != null }.getOrDefault(false) } ?: false
         val holdFound = targetRoot?.let { runCatching { findVoiceHoldButton(it) != null }.getOrDefault(false) } ?: false
         val bottom = targetRoot?.let { runCatching { voiceBottomControlDiagnostics(it) }.getOrDefault(emptyList()) }
             ?: emptyList()
-        val titleDiag = targetRoot?.let { runCatching { voiceTitleDiagnostics(it, cleanChat, expectedGroup) }.getOrNull() }
-        val titleReason = titleDiag?.first ?: if (cleanChat.isEmpty()) "no_top_text" else "package_mismatch"
         return buildString {
             append("root_pkg=$activePkg|wins=${allWindows.size}|target_wins=$targetWins")
             append("|max_nodes=$maxNodes|vis_texts=$maxVisTexts|all_texts=$maxAllTexts")
             append("|title_ok=${if (titleOk) 1 else 0}|editable=${if (editable) 1 else 0}")
             append("|hold_found=${if (holdFound) 1 else 0}|bottom_cnt=${bottom.size}")
-            append("|title_reason=$titleReason|top_text_cnt=${titleDiag?.second ?: 0}")
-            append("|top_y_min=${titleDiag?.third ?: -1}|top_y_max=${titleDiag?.fourth ?: -1}")
-            append("|avatar_cnt=${titleDiag?.fifth ?: 0}|avatar_bad=${if (titleDiag?.sixth == true) 1 else 0}")
+            append("|title_step=${titleEval.step}|top_text_cnt=${titleEval.topTextCount}")
+            append("|top_y_min=${titleEval.topYMin}|top_y_max=${titleEval.topYMax}")
+            append("|avatar_cnt=${titleEval.avatarCount}|avatar_bad=${if (titleEval.avatarBad) 1 else 0}")
             if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
+        }
+    }
+
+    private data class TitleMatchEvaluation(
+        val matched: Boolean,
+        val step: String,
+        val topTextCount: Int,
+        val topYMin: Int,
+        val topYMax: Int,
+        val avatarCount: Int,
+        val avatarBad: Boolean,
+        val nonNavHeaderCount: Int,
+    )
+
+    private fun evaluateTitleMatch(
+        root: AccessibilityNodeInfo,
+        chat: String,
+        expectedGroup: Boolean?,
+    ): TitleMatchEvaluation {
+        val m = resources.displayMetrics
+        val limit = (m.heightPixels * 0.15).toInt()
+        val r = Rect()
+        val top = mutableListOf<Pair<String, Int>>()
+        val avatars = mutableListOf<String>()
+        return try {
+            TreeDumper.walk(root) { n ->
+                if (n.isEditable) return@walk
+                n.getBoundsInScreen(r)
+                if (!isOnScreenBounds(r) || r.top >= limit) return@walk
+                listOf(n.text?.toString(), n.contentDescription?.toString()).forEach { raw ->
+                    normalizeUiText(raw).takeIf { it.isNotEmpty() }?.let { top += it to r.top }
+                }
+                if (r.centerX() < m.widthPixels / 2) {
+                    extractAvatarOwner(n.contentDescription?.toString())?.let { avatars += normalizeUiText(it) }
+                }
+            }
+            val topTexts = top.map { it.first }
+            val yMin = top.minOfOrNull { it.second } ?: -1
+            val yMax = top.maxOfOrNull { it.second } ?: -1
+            if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return TitleMatchEvaluation(false, "rej_group_all_onscreen", top.size, yMin, yMax, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
+            val matched = titleMatchesLegacy(root, chat, expectedGroup)
+            val avatarBad = avatars.any { it != normalizeUiText(chat) }
+            TitleMatchEvaluation(matched, if (matched) "matched_tier1" else if (avatarBad) "rej_avatar_mismatch" else "rej_title_mismatch", top.size, yMin, yMax, avatars.size, avatarBad, 0)
+        } catch (t: Throwable) {
+            TitleMatchEvaluation(false, "rej_exception_${t.javaClass.simpleName}", top.size, top.minOfOrNull { it.second } ?: -1, top.maxOfOrNull { it.second } ?: -1, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
         }
     }
 
@@ -426,15 +469,21 @@ class BotAccessibilityService : AccessibilityService() {
         }
         val topTexts = texts.map { it.first }
         if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return Sextuple("group_marker", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
-        if (topTexts.any { titleNameMatches(it, chat) }) return Sextuple("ok", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
         val avatars = mutableListOf<String>()
         TreeDumper.walk(root) { n ->
             n.getBoundsInScreen(r)
             if (isOnScreenBounds(r) && r.centerX() < m.widthPixels / 2) extractAvatarOwner(n.contentDescription?.toString())?.let { avatars += normalizeUiText(it) }
         }
         val avatarBad = avatars.any { it != normalizeUiText(chat) }
-        val avatarOk = avatars.isNotEmpty() && !avatarBad && dmAvatarsMatchChat(emptyList(), avatars, chat)
-        return Sextuple(if (avatarOk) "ok" else if (avatars.isNotEmpty()) "avatar_mismatch" else if (texts.isEmpty()) "no_top_text" else "title_mismatch", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, avatars.size, avatarBad)
+        val titleOk = runCatching { titleMatches(root, chat, expectedGroup) }.getOrDefault(false)
+        val reason = when {
+            titleOk -> "ok"
+            expectedGroup == false && dmHeaderRejectsGroup(topTexts) -> "group_marker"
+            avatars.isNotEmpty() && avatarBad -> "avatar_mismatch"
+            texts.isEmpty() -> "no_top_text"
+            else -> "title_mismatch"
+        }
+        return Sextuple(reason, texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, avatars.size, avatarBad)
     }
 
     private data class Sextuple<A, B, C, D, E, F>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E, val sixth: F)
@@ -2140,7 +2189,10 @@ class BotAccessibilityService : AccessibilityService() {
      * 微信 8.0.52+ 在 1:1 单聊页常隐藏顶栏标题 TextView（顶栏只剩「更多信息」按钮），
      * 此时在确认顶栏无其他冲突标题文字的前提下，用左侧来信头像（"<chat>头像"）兜底核验。
      */
-    private fun titleMatches(
+    private fun titleMatches(root: AccessibilityNodeInfo, chat: String, expectedGroup: Boolean? = null): Boolean =
+        evaluateTitleMatch(root, chat, expectedGroup).matched
+
+    private fun titleMatchesLegacy(
         root: AccessibilityNodeInfo,
         chat: String,
         expectedGroup: Boolean? = null,

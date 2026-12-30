@@ -141,6 +141,55 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun titleEvidenceUsesStrictExactNameBeforeAvatarFallback() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("Alice(1)"), topBar = listOf("Alice(1)"), leftAvatars = listOf("Alice")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun englishNavigationOnlyTopBarStillAllowsExactAvatarFallback() {
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("Back", "Chat Info"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+    }
+
+    @Test
+    fun unreadBadgeIsIgnoredButGroupCountAndOtherContactAreRejected() {
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("返回", "29", "更多信息"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("返回", "(29)", "更多信息"), leftAvatars = listOf("Alice")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("返回", "其他联系人", "更多信息"), leftAvatars = listOf("Alice")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+    }
+
+    @Test
+    fun wecomExactTitleIsAcceptedByPrivateWindowTitleEvaluator() {
+        assertTrue(titleNameMatches("Alice", "Alice"))
+    }
+
+    @Test
     fun strictPrivateTitleRejectsParenthesizedDisplayNameAndEnglishNavigationFallbackWorks() {
         val parenthesized = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(
