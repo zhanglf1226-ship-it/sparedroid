@@ -426,15 +426,21 @@ class BotAccessibilityService : AccessibilityService() {
         }
         val topTexts = texts.map { it.first }
         if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return Sextuple("group_marker", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
-        if (topTexts.any { titleNameMatches(it, chat) }) return Sextuple("ok", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, 0, false)
         val avatars = mutableListOf<String>()
         TreeDumper.walk(root) { n ->
             n.getBoundsInScreen(r)
             if (isOnScreenBounds(r) && r.centerX() < m.widthPixels / 2) extractAvatarOwner(n.contentDescription?.toString())?.let { avatars += normalizeUiText(it) }
         }
         val avatarBad = avatars.any { it != normalizeUiText(chat) }
-        val avatarOk = avatars.isNotEmpty() && !avatarBad && dmAvatarsMatchChat(emptyList(), avatars, chat)
-        return Sextuple(if (avatarOk) "ok" else if (avatars.isNotEmpty()) "avatar_mismatch" else if (texts.isEmpty()) "no_top_text" else "title_mismatch", texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, avatars.size, avatarBad)
+        val titleOk = runCatching { titleMatches(root, chat, expectedGroup) }.getOrDefault(false)
+        val reason = when {
+            titleOk -> "ok"
+            expectedGroup == false && dmHeaderRejectsGroup(topTexts) -> "group_marker"
+            avatars.isNotEmpty() && avatarBad -> "avatar_mismatch"
+            texts.isEmpty() -> "no_top_text"
+            else -> "title_mismatch"
+        }
+        return Sextuple(reason, texts.size, texts.minOfOrNull { it.second } ?: -1, texts.maxOfOrNull { it.second } ?: -1, avatars.size, avatarBad)
     }
 
     private data class Sextuple<A, B, C, D, E, F>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E, val sixth: F)
