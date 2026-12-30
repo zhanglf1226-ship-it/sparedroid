@@ -154,6 +154,22 @@ class VoiceChatPrepareTest {
             expectedChat = "0xFehling",
             expectedWindowId = 42,
         )
+
+        // Contact literally named "群成员" is a valid 1:1 DM when no extra group marker or (N) suffix exists.
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = listOf("群成员"), topBar = listOf("群成员", "返回", "更多信息")),
+            expectedChat = "群成员",
+            expectedWindowId = 42,
+        )
+        // But a group with contact-like title plus an extra marker or member count must STILL hard-reject.
+        val groupWithSameName = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("群成员", "群公告"), topBar = listOf("群成员", "群公告", "返回")),
+                expectedChat = "群成员",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("voice_group_forbidden", groupWithSameName.code)
     }
 
     @Test
@@ -255,13 +271,8 @@ class VoiceChatPrepareTest {
             className = "android.widget.TextView",
         )
 
-        val spoofOnly = listOf(chatBubbleMid, chatBubbleNearBottom, chatBubbleAboveComposerBand, fakeSwitchBubble)
-        assertFalse(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = spoofOnly, screenHeight = screenH, screenWidth = screenW))
-        assertNull(VoiceChatPrepare.findVoiceHoldNode(spoofOnly, screenH, screenW))
-        assertNull(VoiceChatPrepare.findSwitchToVoiceNode(spoofOnly, screenW, screenH))
-
-        // Real clickable bottom-bar button MUST be selected over message bubbles.
-        val realBottomHold = holdNode(
+        // Non-clickable nodes in bottom band MUST be rejected even with Button/ImageButton className or parentClickable.
+        val nonClickableButtonClass = holdNode(
             index = 4,
             text = "按住 说话",
             left = 180,
@@ -270,7 +281,48 @@ class VoiceChatPrepareTest {
             bottom = 2554,
             clickable = false,
             parentClickable = true,
-            className = "android.widget.TextView",
+            className = "android.widget.Button",
+        )
+        val nonClickableSwitchClass = switchToVoiceNode(
+            index = 5,
+            desc = "切换到按住说话",
+            clickable = false,
+            parentClickable = true,
+            className = "android.widget.ImageButton",
+        )
+        val nonClickableKbClass = switchToKeyboardNode(
+            index = 6,
+            desc = "切换到键盘",
+            clickable = false,
+            parentClickable = true,
+            className = "android.widget.ImageButton",
+        )
+
+        val spoofOnly = listOf(
+            chatBubbleMid,
+            chatBubbleNearBottom,
+            chatBubbleAboveComposerBand,
+            fakeSwitchBubble,
+            nonClickableButtonClass,
+            nonClickableSwitchClass,
+            nonClickableKbClass,
+        )
+        assertFalse(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = spoofOnly, screenHeight = screenH, screenWidth = screenW))
+        assertNull(VoiceChatPrepare.findVoiceHoldNode(spoofOnly, screenH, screenW))
+        assertNull(VoiceChatPrepare.findSwitchToVoiceNode(spoofOnly, screenW, screenH))
+        assertNull(VoiceChatPrepare.findSwitchToKeyboardNode(spoofOnly, screenW, screenH))
+
+        // Real clickable bottom-bar button (node.clickable == true) MUST be selected over message bubbles.
+        val realBottomHold = holdNode(
+            index = 7,
+            text = "按住 说话",
+            left = 180,
+            top = 2420,
+            right = 900,
+            bottom = 2554,
+            clickable = true,
+            parentClickable = false,
+            className = "android.widget.Button",
         )
         val withReal = spoofOnly + realBottomHold
         assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = withReal, screenHeight = screenH, screenWidth = screenW))

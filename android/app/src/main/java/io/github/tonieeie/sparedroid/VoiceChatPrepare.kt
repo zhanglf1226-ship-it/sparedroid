@@ -28,8 +28,6 @@ object VoiceChatPrepare {
         "Group Info",
     )
 
-    private val BUTTON_SIMPLE_CLASSES = setOf("Button", "ImageButton")
-
     data class UiBounds(
         val left: Int,
         val top: Int,
@@ -56,11 +54,8 @@ object VoiceChatPrepare {
         val parentClickable: Boolean = false,
         val className: String? = null,
     ) {
-        val simpleClassName: String
-            get() = className?.substringAfterLast('.')?.trim().orEmpty()
-
         val isActionableComposerControl: Boolean
-            get() = clickable || parentClickable || simpleClassName in BUTTON_SIMPLE_CLASSES
+            get() = clickable
     }
 
     data class WindowSnapshot(
@@ -115,15 +110,21 @@ object VoiceChatPrepare {
     fun normalizeLabel(raw: String?): String =
         if (raw.isNullOrEmpty()) "" else WHITESPACE_RE.replace(raw, "").trim()
 
-    /** 检测顶栏/顶部文案是否包含群人数后缀 `(N)` 或明确群聊专属特征文案。 */
-    fun hasGroupMarker(texts: List<String>): Boolean =
-        texts.any { raw ->
+    /**
+     * 检测顶栏/顶部文案是否包含群人数后缀 `(N)` 或明确群聊专属特征文案。
+     * 排除与 [expectedChat] 精确相等的标题节点本身，避免联系人恰好叫「群成员」等时误拒合法单聊；
+     * 仍对 `(N)` 后缀与额外群特征节点（如 `headerTexts=[目标, 群成员]`）硬拒绝。
+     */
+    fun hasGroupMarker(texts: List<String>, expectedChat: String = ""): Boolean {
+        val cleanExpected = expectedChat.trim()
+        return texts.any { raw ->
             val t = raw.trim()
-            t.isNotEmpty() && (
-                hasGroupMemberCount(t) ||
-                    GROUP_HEADER_MARKERS.any { marker -> t.contains(marker, ignoreCase = true) }
-                )
+            if (t.isEmpty()) return@any false
+            if (hasGroupMemberCount(t)) return@any true
+            if (cleanExpected.isNotEmpty() && t == cleanExpected) return@any false
+            GROUP_HEADER_MARKERS.any { marker -> t.contains(marker, ignoreCase = true) }
         }
+    }
 
     /** 精确识别微信底栏「按住 说话」按钮，排除「切换到按住说话」等切换图标。 */
     fun isVoiceHoldLabel(raw: String?): Boolean {
@@ -178,7 +179,7 @@ object VoiceChatPrepare {
      * 在底部输入栏定位「按住 说话」按钮。
      * 严格约束：
      * 1. 位于最底部输入栏带（`top >= 85% 屏高` 且高度 `<= 14% 屏高`）；
-     * 2. 节点本身或其直接父容器可点击，或属于 Button/ImageButton 控件（排除聊天消息气泡）；
+     * 2. 节点本身严格可点击（`node.clickable == true`，不以控件类名替代真实可点击属性）；
      * 3. 宽度不小于屏宽 25%（排除小芯片/窄消息气泡）；
      * 4. 优先精确匹配、更靠底部（`centerY` 最大）、面积更大。
      */
@@ -307,7 +308,7 @@ object VoiceChatPrepare {
         val cleanHeaders = snapshot.headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
         val cleanTopBar = snapshot.topBarTexts.map { it.trim() }.filter { it.isNotEmpty() }
 
-        if (hasGroupMarker(cleanHeaders) || hasGroupMarker(cleanTopBar)) {
+        if (hasGroupMarker(cleanHeaders, cleanChat) || hasGroupMarker(cleanTopBar, cleanChat)) {
             throw CmdError("voice_group_forbidden", "检测到群聊顶栏特征，严禁在群聊中准备语音发送")
         }
         if (cleanHeaders.isNotEmpty()) {
