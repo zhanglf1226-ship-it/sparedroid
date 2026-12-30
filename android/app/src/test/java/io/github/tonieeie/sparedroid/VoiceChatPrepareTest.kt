@@ -105,6 +105,60 @@ class VoiceChatPrepareTest {
     )
 
     @Test
+    fun titleNormalizationAndNavigationAvatarFallbackStayStrict() {
+        assertTrue(titleNameMatches("泛化文本", "0xFehling") .not())
+        assertTrue(titleNameMatches("\u200B0xFehling\u3000", "0xFehling"))
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("返回", "更多信息"), leftAvatars = listOf("0xFehling")),
+            expectedChat = "0xFehling",
+            expectedWindowId = 42,
+        )
+        val other = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("返回", "同事B"), leftAvatars = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", other.code)
+    }
+
+    @Test
+    fun normalizedTitleWithNonBreakingSpaceMatchesExactly() {
+        assertTrue(titleNameMatches("\uFEFF0xFehling\u00A0", "0xFehling"))
+    }
+
+    @Test
+    fun avatarFallbackRejectsGroupMemberMarkerEvenWithMatchingAvatar() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("返回", "群成员"), leftAvatars = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("voice_group_forbidden", err.code)
+    }
+
+    @Test
+    fun strictPrivateTitleRejectsParenthesizedDisplayNameAndEnglishNavigationFallbackWorks() {
+        val parenthesized = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("Alice(工作)"), topBar = listOf("Alice(工作)")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", parenthesized.code)
+
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("Back", "Chat info"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+    }
+
+    @Test
     fun rejectsGroupFlagEmptyChatAndNonWeChatPackage() {
         val groupErr = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.validateCommandArgs("0xFehling", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = true)

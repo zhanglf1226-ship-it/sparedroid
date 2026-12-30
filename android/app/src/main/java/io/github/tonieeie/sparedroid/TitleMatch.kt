@@ -6,10 +6,22 @@ const val MIN_TITLE_PREFIX = 8
 private val MEMBER_COUNT = Regex("""\s*[(（](\d+)[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
+private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "Back", "More", "Chat info", "Chat Info")
+
+fun normalizeUiText(raw: String?): String = raw.orEmpty()
+    .replace("\u200B", "")
+    .replace("\u200C", "")
+    .replace("\u200D", "")
+    .replace("\uFEFF", "")
+    .replace('\u00A0', ' ')
+    .replace('\u3000', ' ')
+    .trim()
+
+fun isFixedNavigationLabel(raw: String?): Boolean = normalizeUiText(raw) in FIXED_NAVIGATION_LABELS
 
 /** 标题末尾是否带有群人数后缀（如 "(8)" 或 "（12）"，且人数 >= 2）。 */
 fun hasGroupMemberCount(title: String): Boolean {
-    val count = MEMBER_COUNT.find(title.trim())?.groupValues?.get(1)?.toIntOrNull() ?: return false
+    val count = MEMBER_COUNT.find(normalizeUiText(title))?.groupValues?.get(1)?.toIntOrNull() ?: return false
     return count >= 2
 }
 
@@ -23,7 +35,7 @@ fun groupHeaderMatches(
     requireMemberCount: Boolean = true,
 ): Boolean {
     if (chat.isBlank() || headerTexts.isEmpty()) return false
-    val cleaned = headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
+    val cleaned = headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isFixedNavigationLabel(it) }
     val hasTitle = cleaned.any { titleNameMatches(it, chat) }
     if (!hasTitle) return false
     return !requireMemberCount || cleaned.any { hasGroupMemberCount(it) }
@@ -31,7 +43,7 @@ fun groupHeaderMatches(
 
 /** 顶栏出现群人数后缀 "(N)"（N >= 2）说明当前页是群聊，不得按 1:1 私聊放行。 */
 fun dmHeaderRejectsGroup(headerTexts: List<String>): Boolean =
-    headerTexts.any { hasGroupMemberCount(it) }
+    headerTexts.any { hasGroupMemberCount(normalizeUiText(it)) }
 
 /**
  * 聊天界面标题栏的一行字是不是会话 [chat]。纯函数，不碰界面，方便单独测。
@@ -44,11 +56,12 @@ fun dmHeaderRejectsGroup(headerTexts: List<String>): Boolean =
  * 分享面板里挑聊天时不用这个，仍然要求完全一致：发错群比发不出去更糟。
  */
 fun titleNameMatches(title: String, chat: String): Boolean {
-    val t = title.trim()
-    if (chat.isEmpty() || t.isEmpty()) return false
-    if (t == chat || t.startsWith("$chat(") || t.startsWith("$chat（")) return true
+    val t = normalizeUiText(title)
+    val c = normalizeUiText(chat)
+    if (c.isEmpty() || t.isEmpty()) return false
+    if (t == c || t.startsWith("$c(") || t.startsWith("$c（")) return true
     val stem = t.replace(MEMBER_COUNT, "").replace(TRAILING_ELLIPSIS, "")
-    return stem.length >= MIN_TITLE_PREFIX && stem.length < chat.length && chat.startsWith(stem)
+    return stem.length >= MIN_TITLE_PREFIX && stem.length < c.length && c.startsWith(stem)
 }
 
 /**
@@ -56,7 +69,7 @@ fun titleNameMatches(title: String, chat: String): Boolean {
  * 非头像节点返回 null。
  */
 fun extractAvatarOwner(desc: String?): String? {
-    val d = desc?.trim().orEmpty()
+    val d = normalizeUiText(desc)
     if (d.isEmpty()) return null
     for (suffix in AVATAR_SUFFIXES) {
         if (d.endsWith(suffix) && d.length > suffix.length) {
@@ -79,7 +92,8 @@ fun dmAvatarsMatchChat(
     leftAvatarOwners: List<String>,
     chat: String,
 ): Boolean {
-    if (chat.isEmpty() || leftAvatarOwners.isEmpty()) return false
-    if (headerTexts.any { it.isNotBlank() }) return false
-    return leftAvatarOwners.all { it == chat }
+    val cleanChat = normalizeUiText(chat)
+    if (cleanChat.isEmpty() || leftAvatarOwners.isEmpty()) return false
+    if (headerTexts.any { normalizeUiText(it).isNotEmpty() && !isFixedNavigationLabel(it) }) return false
+    return leftAvatarOwners.map(::normalizeUiText).all { it == cleanChat }
 }
