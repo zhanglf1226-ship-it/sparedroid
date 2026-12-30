@@ -115,7 +115,7 @@ class VoiceChatPrepareTest {
         )
         val other = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(
-                snapshot(headers = emptyList(), topBar = listOf("返回", "同事B"), leftAvatars = listOf("0xFehling")),
+                snapshot(headers = listOf("同事B"), topBar = listOf("返回", "同事B"), leftAvatars = listOf("0xFehling")),
                 expectedChat = "0xFehling",
                 expectedWindowId = 42,
             )
@@ -177,7 +177,7 @@ class VoiceChatPrepareTest {
         }
         assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(
-                snapshot(headers = emptyList(), topBar = listOf("返回", "其他联系人", "更多信息"), leftAvatars = listOf("Alice")),
+                snapshot(headers = listOf("其他联系人"), topBar = listOf("返回", "其他联系人", "更多信息"), leftAvatars = listOf("Alice")),
                 expectedChat = "Alice",
                 expectedWindowId = 42,
             )
@@ -193,7 +193,7 @@ class VoiceChatPrepareTest {
         )
         assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(
-                snapshot(headers = emptyList(), topBar = listOf("38", "其他联系人"), leftAvatars = listOf("0xFehling")),
+                snapshot(headers = listOf("其他联系人"), topBar = listOf("38", "其他联系人"), leftAvatars = listOf("0xFehling")),
                 expectedChat = "0xFehling",
                 expectedWindowId = 42,
             )
@@ -1291,5 +1291,75 @@ class VoiceChatPrepareTest {
                 explicitReturnHome = false,
             ),
         )
+    }
+
+    @Test
+    fun hiddenTitleAvatarFallbackIgnoresMessageBandTopBarText() {
+        val snap = snapshot(
+            headers = listOf("返回", "38", "更多信息"),
+            topBar = listOf("返回", "38", "更多信息", "昨天 22:15", "消息文本"),
+            leftAvatars = listOf("0xFehling"),
+            nodes = listOf(holdNode()),
+        )
+        VoiceChatPrepare.verifyPrivateChatWindow(snap, expectedChat = "0xFehling", expectedWindowId = 42)
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { _, _ -> 42 },
+            readWindow = { snap },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+        )
+        assertEquals("0xFehling", receipt.verifiedTitle)
+    }
+
+    @Test
+    fun hiddenTitleAvatarFallbackStillHardRejectsGroupMarkersInTopBar() {
+        for (marker in listOf("(29)", "群成员")) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyPrivateChatWindow(
+                    snapshot(
+                        headers = listOf("返回", "38", "更多信息"),
+                        topBar = listOf("返回", "38", "更多信息", "昨天 22:15", marker),
+                        leftAvatars = listOf("0xFehling"),
+                    ),
+                    expectedChat = "0xFehling",
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("voice_group_forbidden", err.code)
+        }
+    }
+
+    @Test
+    fun hiddenTitleFallbackStillRejectsConflictingHeaderContact() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(
+                    headers = listOf("Alice"),
+                    topBar = listOf("返回", "38", "更多信息", "昨天 22:15", "Alice"),
+                    leftAvatars = listOf("0xFehling"),
+                ),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun hiddenTitleAvatarFallbackRejectsWrongMixedOrMissingAvatars() {
+        val topBar = listOf("返回", "38", "更多信息", "昨天 22:15", "消息文本")
+        val headers = listOf("返回", "38", "更多信息")
+        for (avatars in listOf(listOf("Alice"), listOf("0xFehling", "Alice"), emptyList())) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyPrivateChatWindow(
+                    snapshot(headers = headers, topBar = topBar, leftAvatars = avatars),
+                    expectedChat = "0xFehling",
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("confirm_mismatch", err.code)
+        }
     }
 }
