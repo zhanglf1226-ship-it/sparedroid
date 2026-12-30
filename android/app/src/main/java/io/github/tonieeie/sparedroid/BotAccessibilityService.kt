@@ -170,7 +170,7 @@ class BotAccessibilityService : AccessibilityService() {
                 }
             }
             matchedWindowId = waitFor(if (attempt == 0) 4_000 else 3_000) {
-                appRoots().firstOrNull { titleMatches(it, chat, expectedGroup) && findEditable(it) != null }?.windowId
+                appRoots().firstOrNull { titleMatches(it, chat, expectedGroup) && isChatComposerReady(it) }?.windowId
             } ?: -1
         }
         if (matchedWindowId < 0) {
@@ -214,7 +214,7 @@ class BotAccessibilityService : AccessibilityService() {
         } ?: throw CmdError("launch_timeout", "拉起 $targetPkg 超时，未打开目标会话")
 
         // If the app is already sitting inside the exact target chat, verify and return directly.
-        if (titleMatches(ready, chat, expectedGroup) && findEditable(ready) != null) {
+        if (titleMatches(ready, chat, expectedGroup) && isChatComposerReady(ready)) {
             return ready.windowId
         }
 
@@ -240,7 +240,7 @@ class BotAccessibilityService : AccessibilityService() {
         // Step back up to 3 levels to return to the home chat list if we landed in another screen.
         repeat(3) {
             val cur = appRoots().firstOrNull { it.packageName?.toString() == targetPkg } ?: return@repeat
-            if (titleMatches(cur, chat, expectedGroup) && findEditable(cur) != null) {
+            if (titleMatches(cur, chat, expectedGroup) && isChatComposerReady(cur)) {
                 return cur.windowId
             }
             if (isOnWechatHome(cur)) return@repeat
@@ -286,7 +286,7 @@ class BotAccessibilityService : AccessibilityService() {
                 appRoots().firstOrNull {
                     it.packageName?.toString() == targetPkg &&
                         titleMatches(it, chat, expectedGroup) &&
-                        findEditable(it) != null
+                        isChatComposerReady(it)
                 }?.windowId
             } ?: -1
             if (openedWin < 0) {
@@ -365,6 +365,66 @@ class BotAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * 受控打开并锁定指定微信 1:1 私聊的语音发送态（「按住 说话」），返回经二次核验的回执。
+     * 严禁群聊、空会话名或非微信包名；任一校验失败直接抛 [CmdError]，由 [CommandRunner] 立即退回主屏。
+     */
+    fun prepareVoiceChat(
+        chat: String,
+        app: String = PrivateShare.WECHAT,
+        allowSearch: Boolean = true,
+    ): JSONObject {
+        val cleanApp = app.trim().ifEmpty { PrivateShare.WECHAT }
+        VoiceChatPrepare.validateCommandArgs(chat = chat, app = cleanApp, isGroup = false)
+        if (cleanApp !in cfg.apps) {
+            throw CmdError("not_allowed_app", "$cleanApp 不在受控应用列表中")
+        }
+
+        var lastNodes: List<AccessibilityNodeInfo> = emptyList()
+        val receipt = VoiceChatPrepare.prepare(
+            chat = chat,
+            app = cleanApp,
+            isGroup = false,
+            switchTimeoutMs = VoiceChatPrepare.DEFAULT_SWITCH_TIMEOUT_MS,
+            openChat = { cleanChat, targetApp ->
+                openChat(cleanChat, targetApp, expectedGroup = false, allowSearch = allowSearch)
+            },
+            readWindow = { expectedWindowId ->
+                val roots = appRoots()
+                val targetRoot = roots.firstOrNull {
+                    it.packageName?.toString() == PrivateShare.WECHAT && it.windowId == expectedWindowId
+                } ?: roots.firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT }
+                if (targetRoot == null) {
+                    lastNodes = emptyList()
+                    null
+                } else {
+                    val (snapshot, nodes) = snapshotVoiceWindow(targetRoot)
+                    lastNodes = nodes
+                    snapshot
+                }
+            },
+            clickNode = { node ->
+                val target = lastNodes.getOrNull(node.index) ?: return@prepare false
+                click(target)
+            },
+            waitForHold = { timeoutMs, probe ->
+                waitFor(timeoutMs) { probe() }
+            },
+            nowMs = { System.currentTimeMillis() },
+        )
+
+        return JSONObject().apply {
+            put("verified_title", receipt.verifiedTitle)
+            put("package", receipt.packageName)
+            put("is_group", receipt.isGroup)
+            put("hold_x", receipt.holdX)
+            put("hold_y", receipt.holdY)
+            put("hold_coords", receipt.holdCoords)
+            put("window_id", receipt.windowId)
+            put("prepared_at", receipt.preparedAtSec)
+        }
+    }
+
     fun readScreen(): JSONObject {
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         return JSONObject().apply {
@@ -409,8 +469,8 @@ class BotAccessibilityService : AccessibilityService() {
 
         val root = appRoot() ?: throw CmdError("not_target_app", "当前前台不是受控应用（见设置页的应用列表）")
         verifyTarget(root)
-        val input = findEditable(root)
-            ?: throw CmdError("no_input", "没找到输入框（可能处于语音输入模式）")
+        val input = ensureEditableForTextSend(root, ::verifyTarget)
+            ?: throw CmdError("no_input", "没找到输入框（语音模式自动切回键盘失败或无输入框）")
 
         input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         humanPause(350, 750)
@@ -1787,6 +1847,158 @@ class BotAccessibilityService : AccessibilityService() {
         val found = mutableListOf<AccessibilityNodeInfo>()
         TreeDumper.walk(root) { n -> if (n.isEditable && n.isVisibleToUser) found.add(n) }
         return found.singleOrNull()
+    }
+
+    private fun collectComposerNodes(
+        root: AccessibilityNodeInfo,
+    ): Pair<List<VoiceChatPrepare.ComposerNode>, List<AccessibilityNodeInfo>> {
+        val items = mutableListOf<VoiceChatPrepare.ComposerNode>()
+        val rawNodes = mutableListOf<AccessibilityNodeInfo>()
+        val r = Rect()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            val text = n.text?.toString()
+            val desc = n.contentDescription?.toString()
+            if (text.isNullOrBlank() && desc.isNullOrBlank()) return@walk
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return@walk
+            val idx = rawNodes.size
+            rawNodes.add(n)
+            items.add(
+                VoiceChatPrepare.ComposerNode(
+                    index = idx,
+                    packageName = n.packageName?.toString(),
+                    text = text,
+                    contentDescription = desc,
+                    bounds = VoiceChatPrepare.UiBounds(r.left, r.top, r.right, r.bottom),
+                    editable = n.isEditable,
+                    visible = n.isVisibleToUser,
+                    clickable = n.isClickable,
+                    parentClickable = n.parent?.isClickable == true,
+                    className = n.className?.toString(),
+                )
+            )
+        }
+        return items to rawNodes
+    }
+
+    /** 查找底栏「按住 说话」/「按住说话」按钮。 */
+    private fun findVoiceHoldButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        val (items, rawNodes) = collectComposerNodes(root)
+        val hit = VoiceChatPrepare.findVoiceHoldNode(items, m.heightPixels, m.widthPixels) ?: return null
+        return rawNodes.getOrNull(hit.index)
+    }
+
+    /** 查找左下角「切换到按住说话」按钮（严格区分「切换到键盘」）。 */
+    private fun findSwitchToVoiceButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        val (items, rawNodes) = collectComposerNodes(root)
+        val hit = VoiceChatPrepare.findSwitchToVoiceNode(items, m.widthPixels, m.heightPixels) ?: return null
+        return rawNodes.getOrNull(hit.index)
+    }
+
+    /** 查找左下角「切换到键盘」按钮（严格区分「切换到按住说话」）。 */
+    private fun findSwitchToKeyboardButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        val (items, rawNodes) = collectComposerNodes(root)
+        val hit = VoiceChatPrepare.findSwitchToKeyboardNode(items, m.widthPixels, m.heightPixels) ?: return null
+        return rawNodes.getOrNull(hit.index)
+    }
+
+    /**
+     * 发送文字前获取输入框：若聊天停留在「按住 说话」语音态，自动点左下角「切换到键盘」
+     * 并轮询等待最多 1500ms 重新获取可编辑输入框（期间复核窗口/标题不漂移）。
+     */
+    private fun ensureEditableForTextSend(
+        initialRoot: AccessibilityNodeInfo,
+        verifyTarget: (AccessibilityNodeInfo) -> Unit,
+    ): AccessibilityNodeInfo? {
+        val m = resources.displayMetrics
+        var latestRawNodes: List<AccessibilityNodeInfo> = emptyList()
+        var firstRead = true
+        return VoiceChatPrepare.ensureTextInputMode(
+            findEditableNow = {
+                val cur = if (firstRead) {
+                    firstRead = false
+                    initialRoot
+                } else {
+                    appRoot() ?: return@ensureTextInputMode null
+                }
+                verifyTarget(cur)
+                findEditable(cur)
+            },
+            readComposerState = {
+                val cur = appRoot() ?: initialRoot
+                verifyTarget(cur)
+                val (items, rawNodes) = collectComposerNodes(cur)
+                latestRawNodes = rawNodes
+                Triple(items, m.widthPixels, m.heightPixels)
+            },
+            clickNode = { node ->
+                val target = latestRawNodes.getOrNull(node.index) ?: return@ensureTextInputMode false
+                click(target)
+            },
+            waitForEditable = { timeoutMs, probe ->
+                waitFor(timeoutMs) { probe() }
+            },
+            timeoutMs = VoiceChatPrepare.DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS,
+        )
+    }
+
+    /** 聊天下行就绪判定：已有可编辑输入框或已处于「按住 说话」语音态。 */
+    private fun isChatComposerReady(root: AccessibilityNodeInfo): Boolean =
+        findEditable(root) != null || findVoiceHoldButton(root) != null
+
+    private fun snapshotVoiceWindow(
+        root: AccessibilityNodeInfo,
+    ): Pair<VoiceChatPrepare.WindowSnapshot, List<AccessibilityNodeInfo>> {
+        val m = resources.displayMetrics
+        val limit = m.heightPixels * 0.15
+        var headerBottom = (m.heightPixels * 0.11).toInt()
+        val r = Rect()
+        val topBarTexts = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return@walk
+            if (r.top < limit) {
+                val txt = n.text?.toString()?.trim()
+                if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
+                val descText = n.contentDescription?.toString()?.trim()
+                if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
+                if ((descText == "更多信息" || descText == "Chat info") && r.bottom > 0) {
+                    headerBottom = r.bottom
+                }
+            }
+        }
+        val halfWidth = m.widthPixels / 2
+        val headerTexts = mutableListOf<String>()
+        val leftAvatarOwners = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser || n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (r.isEmpty) return@walk
+            val txt = n.text?.toString()?.trim()
+            if (!txt.isNullOrEmpty() && r.centerY() < headerBottom) {
+                headerTexts.add(txt)
+            }
+            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
+            }
+        }
+        val (composerNodes, rawNodes) = collectComposerNodes(root)
+        val snapshot = VoiceChatPrepare.WindowSnapshot(
+            windowId = root.windowId,
+            packageName = root.packageName?.toString(),
+            headerTexts = headerTexts,
+            topBarTexts = topBarTexts,
+            leftAvatarOwners = leftAvatarOwners,
+            composerNodes = composerNodes,
+            screenWidth = m.widthPixels,
+            screenHeight = m.heightPixels,
+        )
+        return snapshot to rawNodes
     }
 
     private fun findByExactText(root: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? {

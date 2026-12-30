@@ -1,0 +1,453 @@
+package io.github.tonieeie.sparedroid
+
+/**
+ * 受控语音定窗（`prepare_voice_chat`）纯 Kotlin 核心逻辑与安全红线。
+ *
+ * 刻意不依赖 Android Framework 类型，保证全部防误发规则、按钮识别、切态状态机、
+ * 语音态自动切回文字输入态以及 `return_home` 决策都可在本地 JVM 单测中逐分支验证。
+ */
+object VoiceChatPrepare {
+    const val WECHAT_PACKAGE = "com.tencent.mm"
+    const val DEFAULT_SWITCH_TIMEOUT_MS = 2_000L
+    const val DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS = 1_500L
+
+    private val WHITESPACE_RE = Regex("""\s+""")
+
+    /** 微信群聊主界面顶栏或顶部横幅中的明确群专属特征（不包含正常单聊的「更多信息」/「聊天信息」）。 */
+    private val GROUP_HEADER_MARKERS = listOf(
+        "群成员",
+        "群公告",
+        "群聊名称",
+        "群管理",
+        "群待办",
+        "群直播",
+        "群接龙",
+        "Group Members",
+        "Group Notice",
+        "Group Name",
+        "Group Info",
+    )
+
+    data class UiBounds(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        val width: Int get() = (right - left).coerceAtLeast(0)
+        val height: Int get() = (bottom - top).coerceAtLeast(0)
+        val isEmpty: Boolean get() = width <= 0 || height <= 0
+        val centerX: Int get() = (left + right) / 2
+        val centerY: Int get() = (top + bottom) / 2
+        val area: Long get() = width.toLong() * height.toLong()
+    }
+
+    data class ComposerNode(
+        val index: Int,
+        val packageName: String?,
+        val text: String?,
+        val contentDescription: String?,
+        val bounds: UiBounds,
+        val editable: Boolean = false,
+        val visible: Boolean = true,
+        val clickable: Boolean = false,
+        val parentClickable: Boolean = false,
+        val className: String? = null,
+    ) {
+        val isActionableComposerControl: Boolean
+            get() = clickable
+    }
+
+    data class WindowSnapshot(
+        val windowId: Int,
+        val packageName: String?,
+        val headerTexts: List<String>,
+        val topBarTexts: List<String>,
+        val leftAvatarOwners: List<String>,
+        val composerNodes: List<ComposerNode>,
+        val screenWidth: Int,
+        val screenHeight: Int,
+    )
+
+    data class PreparedVoiceReceipt(
+        val verifiedTitle: String,
+        val packageName: String,
+        val isGroup: Boolean,
+        val holdX: Int,
+        val holdY: Int,
+        val windowId: Int,
+        val preparedAtSec: Double,
+    ) {
+        val holdCoords: String get() = "$holdX,$holdY"
+
+        fun toMap(): Map<String, Any> = linkedMapOf(
+            "verified_title" to verifiedTitle,
+            "package" to packageName,
+            "is_group" to isGroup,
+            "hold_x" to holdX,
+            "hold_y" to holdY,
+            "hold_coords" to holdCoords,
+            "window_id" to windowId,
+            "prepared_at" to preparedAtSec,
+        )
+    }
+
+    /** 入口参数硬校验：严禁群聊、空会话名与非微信包名。 */
+    fun validateCommandArgs(chat: String, app: String, isGroup: Boolean) {
+        if (isGroup) {
+            throw CmdError("voice_group_forbidden", "prepare_voice_chat 禁止在群聊中执行")
+        }
+        val cleanChat = chat.trim()
+        if (cleanChat.isEmpty()) {
+            throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
+        }
+        val cleanApp = app.trim().ifEmpty { WECHAT_PACKAGE }
+        if (cleanApp != WECHAT_PACKAGE) {
+            throw CmdError("not_target_app", "prepare_voice_chat 仅支持微信 ($WECHAT_PACKAGE)，收到：$cleanApp")
+        }
+    }
+
+    fun normalizeLabel(raw: String?): String =
+        if (raw.isNullOrEmpty()) "" else WHITESPACE_RE.replace(raw, "").trim()
+
+    /**
+     * 检测顶栏/顶部文案是否包含群人数后缀 `(N)` 或明确群聊专属特征文案。
+     * 排除与 [expectedChat] 精确相等的标题节点本身，避免联系人恰好叫「群成员」等时误拒合法单聊；
+     * 仍对 `(N)` 后缀与额外群特征节点（如 `headerTexts=[目标, 群成员]`）硬拒绝。
+     */
+    fun hasGroupMarker(texts: List<String>, expectedChat: String = ""): Boolean {
+        val cleanExpected = expectedChat.trim()
+        return texts.any { raw ->
+            val t = raw.trim()
+            if (t.isEmpty()) return@any false
+            if (hasGroupMemberCount(t)) return@any true
+            if (cleanExpected.isNotEmpty() && t == cleanExpected) return@any false
+            GROUP_HEADER_MARKERS.any { marker -> t.contains(marker, ignoreCase = true) }
+        }
+    }
+
+    /** 精确识别微信底栏「按住 说话」按钮，排除「切换到按住说话」等切换图标。 */
+    fun isVoiceHoldLabel(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.equals("Hold to Talk", ignoreCase = true)) return true
+        val norm = normalizeLabel(trimmed)
+        if (norm == "按住说话") return true
+        return norm.startsWith("按住说话") && "切换" !in norm && norm.length <= 8
+    }
+
+    /** 精确识别左下角「切换到按住说话」图标，严格排除「切换到键盘」图标。 */
+    fun isSwitchToVoiceLabel(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase()
+        val norm = normalizeLabel(trimmed)
+        if ("键盘" in norm || "keyboard" in lower) return false
+        if ("切换到按住说话" in norm || "切换为按住说话" in norm) return true
+        if ("切换" in norm && "按住说话" in norm) return true
+        if (lower == "switch to voice") return true
+        return "switch to" in lower && "voice" in lower
+    }
+
+    /** 精确识别左下角「切换到键盘」图标，严格排除「切换到按住说话」图标。 */
+    fun isSwitchToKeyboardLabel(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase()
+        val norm = normalizeLabel(trimmed)
+        if ("按住说话" in norm || "voice" in lower) return false
+        if ("切换到键盘" in norm || "切换为键盘" in norm) return true
+        if ("切换" in norm && "键盘" in norm) return true
+        if (lower == "switch to keyboard") return true
+        return "switch to" in lower && "keyboard" in lower
+    }
+
+    private fun isExactHoldLabel(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.equals("Hold to Talk", ignoreCase = true)) return true
+        return normalizeLabel(trimmed) == "按住说话"
+    }
+
+    private fun isInStrictBottomComposerBand(bounds: UiBounds, screenHeight: Int): Boolean {
+        if (screenHeight <= 0) return true
+        val minTop = (screenHeight * 0.85).toInt()
+        val maxHeight = (screenHeight * 0.14).toInt().coerceAtLeast(1)
+        return bounds.top >= minTop && bounds.height <= maxHeight
+    }
+
+    /**
+     * 在底部输入栏定位「按住 说话」按钮。
+     * 严格约束：
+     * 1. 位于最底部输入栏带（`top >= 85% 屏高` 且高度 `<= 14% 屏高`）；
+     * 2. 节点本身严格可点击（`node.clickable == true`，不以控件类名替代真实可点击属性）；
+     * 3. 宽度不小于屏宽 25%（排除小芯片/窄消息气泡）；
+     * 4. 优先精确匹配、更靠底部（`centerY` 最大）、面积更大。
+     */
+    fun findVoiceHoldNode(
+        nodes: List<ComposerNode>,
+        screenHeight: Int,
+        screenWidth: Int = 0,
+    ): ComposerNode? {
+        val minWidth = if (screenWidth > 0) (screenWidth * 0.25).toInt() else 0
+        val exact = mutableListOf<ComposerNode>()
+        val relaxed = mutableListOf<ComposerNode>()
+        for (node in nodes) {
+            if (!node.visible || node.editable || node.bounds.isEmpty) continue
+            if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
+            if (!node.isActionableComposerControl) continue
+            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+            if (node.bounds.width < minWidth) continue
+            val labels = listOf(node.text, node.contentDescription)
+            when {
+                labels.any(::isExactHoldLabel) -> exact.add(node)
+                labels.any(::isVoiceHoldLabel) -> relaxed.add(node)
+            }
+        }
+        val pool = exact.ifEmpty { relaxed }
+        return pool.maxWithOrNull(compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area }))
+    }
+
+    private fun findBottomLeftSwitchNode(
+        nodes: List<ComposerNode>,
+        screenWidth: Int,
+        screenHeight: Int,
+        matcher: (String?) -> Boolean,
+    ): ComposerNode? {
+        val maxCenterX = if (screenWidth > 0) (screenWidth * 0.35).toInt() else Int.MAX_VALUE
+        val maxWidth = if (screenWidth > 0) (screenWidth * 0.30).toInt() else Int.MAX_VALUE
+        val matches = mutableListOf<ComposerNode>()
+        for (node in nodes) {
+            if (!node.visible || node.editable || node.bounds.isEmpty) continue
+            if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
+            if (!node.isActionableComposerControl) continue
+            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+            if (node.bounds.centerX > maxCenterX || node.bounds.width > maxWidth) continue
+            if (matcher(node.contentDescription) || matcher(node.text)) {
+                matches.add(node)
+            }
+        }
+        return matches.maxWithOrNull(
+            compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area })
+        )
+    }
+
+    /** 在底部输入栏左下角定位「切换到按住说话」图标（严格排除消息气泡与「切换到键盘」）。 */
+    fun findSwitchToVoiceNode(
+        nodes: List<ComposerNode>,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): ComposerNode? = findBottomLeftSwitchNode(nodes, screenWidth, screenHeight, ::isSwitchToVoiceLabel)
+
+    /** 在底部输入栏左下角定位「切换到键盘」图标（严格排除消息气泡与「切换到按住说话」）。 */
+    fun findSwitchToKeyboardNode(
+        nodes: List<ComposerNode>,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): ComposerNode? = findBottomLeftSwitchNode(nodes, screenWidth, screenHeight, ::isSwitchToKeyboardLabel)
+
+    /** 聊天下行就绪判定：存在唯一输入框或已处于「按住 说话」态。 */
+    fun isChatComposerReady(
+        hasEditable: Boolean,
+        nodes: List<ComposerNode>,
+        screenHeight: Int,
+        screenWidth: Int = 0,
+    ): Boolean = hasEditable || findVoiceHoldNode(nodes, screenHeight, screenWidth) != null
+
+    /**
+     * 发送文字前的自动态切回：若当前无输入框但底栏处于「按住 说话」态，
+     * 自动点击左下角「切换到键盘」并轮询等待最多 [timeoutMs] 重新获取输入框。
+     */
+    fun <E> ensureTextInputMode(
+        findEditableNow: () -> E?,
+        readComposerState: () -> Triple<List<ComposerNode>, Int, Int>,
+        clickNode: (ComposerNode) -> Boolean,
+        waitForEditable: (timeoutMs: Long, probe: () -> E?) -> E?,
+        timeoutMs: Long = DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS,
+    ): E? {
+        findEditableNow()?.let { return it }
+        val (nodes, screenW, screenH) = readComposerState()
+        if (findVoiceHoldNode(nodes, screenH, screenW) == null) {
+            return null
+        }
+        val switchToKb = findSwitchToKeyboardNode(nodes, screenW, screenH) ?: return null
+        if (!clickNode(switchToKb)) {
+            return null
+        }
+        return waitForEditable(timeoutMs) { findEditableNow() }
+    }
+
+    /**
+     * 强核验当前窗口属于目标微信 1:1 私聊：
+     * 1. 包名必须精确为 `com.tencent.mm`；
+     * 2. 若给定 `expectedWindowId`，窗口编号不得漂移；
+     * 3. 顶栏出现群人数后缀 `(N)` 或明确群特征文案（如「群成员」「群公告」「群聊名称」）一律硬拒绝（`voice_group_forbidden`）；
+     * 4. 若顶栏可见标题非空，必须存在与 `expectedChat` 完全相等的标题（不允许截短前缀匹配）；
+     * 5. 若微信 8.0.52+ 隐藏了 1:1 顶栏标题 TextView，仅在顶栏无其他标题且左侧来信头像全属于目标私聊时放行。
+     */
+    fun verifyPrivateChatWindow(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        expectedWindowId: Int? = null,
+    ) {
+        val cleanChat = expectedChat.trim()
+        if (cleanChat.isEmpty()) {
+            throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
+        }
+        if (snapshot.packageName != WECHAT_PACKAGE) {
+            throw CmdError(
+                "not_target_app",
+                "前台应用不是微信 ($WECHAT_PACKAGE)，当前：${snapshot.packageName ?: "empty"}"
+            )
+        }
+        if (expectedWindowId != null && expectedWindowId >= 0 && snapshot.windowId != expectedWindowId) {
+            throw CmdError(
+                "confirm_mismatch",
+                "语音定窗校验期间窗口编号已变化（期望 $expectedWindowId，实际 ${snapshot.windowId}）"
+            )
+        }
+        val cleanHeaders = snapshot.headerTexts.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanTopBar = snapshot.topBarTexts.map { it.trim() }.filter { it.isNotEmpty() }
+
+        if (hasGroupMarker(cleanHeaders, cleanChat) || hasGroupMarker(cleanTopBar, cleanChat)) {
+            throw CmdError("voice_group_forbidden", "检测到群聊顶栏特征，严禁在群聊中准备语音发送")
+        }
+        if (cleanHeaders.isNotEmpty()) {
+            if (cleanHeaders.none { it == cleanChat }) {
+                throw CmdError(
+                    "confirm_mismatch",
+                    "聊天顶栏标题与目标私聊「$cleanChat」不匹配（实际：${cleanHeaders.joinToString(" / ")}）"
+                )
+            }
+            return
+        }
+        if (cleanTopBar.any { it == cleanChat }) {
+            return
+        }
+        if (dmAvatarsMatchChat(cleanHeaders, snapshot.leftAvatarOwners, cleanChat)) {
+            return
+        }
+        throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")
+    }
+
+    fun buildReceipt(
+        verifiedTitle: String,
+        packageName: String,
+        holdBounds: UiBounds,
+        windowId: Int,
+        nowMs: Long,
+    ): PreparedVoiceReceipt {
+        val cleanTitle = verifiedTitle.trim()
+        if (cleanTitle.isEmpty()) {
+            throw CmdError("chat_not_allowed", "verified_title 不能为空")
+        }
+        if (packageName != WECHAT_PACKAGE) {
+            throw CmdError("not_target_app", "回执包名必须是 $WECHAT_PACKAGE")
+        }
+        if (holdBounds.isEmpty || holdBounds.centerX <= 0 || holdBounds.centerY <= 0) {
+            throw CmdError("voice_button_not_found", "「按住 说话」按钮坐标无效")
+        }
+        return PreparedVoiceReceipt(
+            verifiedTitle = cleanTitle,
+            packageName = packageName,
+            isGroup = false,
+            holdX = holdBounds.centerX,
+            holdY = holdBounds.centerY,
+            windowId = windowId,
+            preparedAtSec = nowMs / 1000.0,
+        )
+    }
+
+    /**
+     * 执行完整的 `prepare_voice_chat` 受控定窗状态机：
+     * 参数校验 -> 打开私聊 -> 核验窗口 -> 若非语音态则点切换并最多等 2000ms -> 二次核验 -> 输出回执。
+     */
+    fun prepare(
+        chat: String,
+        app: String = WECHAT_PACKAGE,
+        isGroup: Boolean = false,
+        switchTimeoutMs: Long = DEFAULT_SWITCH_TIMEOUT_MS,
+        openChat: (cleanChat: String, cleanApp: String) -> Int,
+        readWindow: (expectedWindowId: Int) -> WindowSnapshot?,
+        clickNode: (ComposerNode) -> Boolean,
+        waitForHold: (timeoutMs: Long, probe: () -> ComposerNode?) -> ComposerNode?,
+        nowMs: () -> Long,
+    ): PreparedVoiceReceipt {
+        validateCommandArgs(chat = chat, app = app, isGroup = isGroup)
+        val cleanChat = chat.trim()
+        val cleanApp = app.trim().ifEmpty { WECHAT_PACKAGE }
+        val openedWindowId = openChat(cleanChat, cleanApp)
+
+        val initialSnap = readWindow(openedWindowId)
+            ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
+        verifyPrivateChatWindow(initialSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
+
+        val existingHold = findVoiceHoldNode(
+            initialSnap.composerNodes,
+            initialSnap.screenHeight,
+            initialSnap.screenWidth,
+        )
+        if (existingHold == null) {
+            val switchBtn = findSwitchToVoiceNode(
+                initialSnap.composerNodes,
+                initialSnap.screenWidth,
+                initialSnap.screenHeight,
+            ) ?: throw CmdError("voice_switch_failed", "未找到左下角「切换到按住说话」按钮")
+
+            if (!clickNode(switchBtn)) {
+                throw CmdError("voice_switch_failed", "点击「切换到按住说话」失败")
+            }
+
+            val appeared = waitForHold(switchTimeoutMs) {
+                val cur = readWindow(openedWindowId) ?: return@waitForHold null
+                if (cur.packageName != WECHAT_PACKAGE || cur.windowId != openedWindowId) {
+                    return@waitForHold null
+                }
+                findVoiceHoldNode(cur.composerNodes, cur.screenHeight, cur.screenWidth)
+            }
+            if (appeared == null) {
+                throw CmdError(
+                    "voice_button_not_found",
+                    "切换语音模式后 ${switchTimeoutMs}ms 内未找到「按住 说话」按钮"
+                )
+            }
+        }
+
+        // 最终二次核验：确认切换期间未串窗、未切到群聊，且重新提取最新按钮坐标。
+        val finalSnap = readWindow(openedWindowId)
+            ?: throw CmdError("not_target_app", "二次核验时前台已离开微信窗口")
+        verifyPrivateChatWindow(finalSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
+
+        val finalHold = findVoiceHoldNode(
+            finalSnap.composerNodes,
+            finalSnap.screenHeight,
+            finalSnap.screenWidth,
+        ) ?: throw CmdError("voice_button_not_found", "二次核验时未找到「按住 说话」按钮")
+
+        return buildReceipt(
+            verifiedTitle = cleanChat,
+            packageName = WECHAT_PACKAGE,
+            holdBounds = finalHold.bounds,
+            windowId = finalSnap.windowId,
+            nowMs = nowMs(),
+        )
+    }
+
+    /**
+     * `CommandRunner.finally` 退回主屏策略：
+     * - `prepare_voice_chat` 只要失败（`!succeeded`），无论 `touchedUi` 或 `return_home` 如何，一律返回 `true` 退回主屏/待命页；
+     * - `prepare_voice_chat` 成功时默认停留在已核验的语音窗（`false`），除非显式传 `return_home=true`；
+     * - 其他指令保持既有默认行为（`touchedUi` 且默认 `true`）。
+     */
+    fun shouldReturnHome(
+        commandType: String,
+        touchedUi: Boolean,
+        succeeded: Boolean,
+        explicitReturnHome: Boolean?,
+    ): Boolean {
+        if (commandType == "prepare_voice_chat") {
+            return if (!succeeded) true else (explicitReturnHome ?: false)
+        }
+        if (!touchedUi) return false
+        return explicitReturnHome ?: true
+    }
+}
