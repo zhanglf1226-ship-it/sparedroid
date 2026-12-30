@@ -440,7 +440,6 @@ class BotAccessibilityService : AccessibilityService() {
             val topTexts = top.map { it.first }
             val yMin = top.minOfOrNull { it.second } ?: -1
             val yMax = top.maxOfOrNull { it.second } ?: -1
-            if (root.packageName?.toString() != PrivateShare.WECHAT) return TitleMatchEvaluation(false, "rej_not_wechat", top.size, yMin, yMax, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
             if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return TitleMatchEvaluation(false, "rej_group_all_onscreen", top.size, yMin, yMax, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
             val matched = titleMatchesLegacy(root, chat, expectedGroup)
             val avatarBad = avatars.any { it != normalizeUiText(chat) }

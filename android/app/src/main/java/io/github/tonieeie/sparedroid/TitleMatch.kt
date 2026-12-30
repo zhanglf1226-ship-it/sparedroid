@@ -7,6 +7,7 @@ private val MEMBER_COUNT = Regex("""\s*[(（](\d+)[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
 private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "Back", "More", "Chat info", "Chat Info")
+private val UNREAD_BADGE = Regex("^\\d{1,4}\\+?$")
 
 fun normalizeUiText(raw: String?): String = raw.orEmpty()
     .replace("\u200B", "")
@@ -18,6 +19,11 @@ fun normalizeUiText(raw: String?): String = raw.orEmpty()
     .trim()
 
 fun isFixedNavigationLabel(raw: String?): Boolean = normalizeUiText(raw) in FIXED_NAVIGATION_LABELS
+
+fun isNavigationOrUnreadBadge(raw: String?): Boolean {
+    val text = normalizeUiText(raw)
+    return text in FIXED_NAVIGATION_LABELS || UNREAD_BADGE.matches(text)
+}
 
 /** 标题末尾是否带有群人数后缀（如 "(8)" 或 "（12）"，且人数 >= 2）。 */
 fun hasGroupMemberCount(title: String): Boolean {
@@ -94,6 +100,6 @@ fun dmAvatarsMatchChat(
 ): Boolean {
     val cleanChat = normalizeUiText(chat)
     if (cleanChat.isEmpty() || leftAvatarOwners.isEmpty()) return false
-    if (headerTexts.any { normalizeUiText(it).isNotEmpty() && !isFixedNavigationLabel(it) }) return false
+    if (headerTexts.any { normalizeUiText(it).isNotEmpty() && !isNavigationOrUnreadBadge(it) }) return false
     return leftAvatarOwners.map(::normalizeUiText).all { it == cleanChat }
 }
