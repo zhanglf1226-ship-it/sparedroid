@@ -185,32 +185,50 @@ class BotAccessibilityService : AccessibilityService() {
         return matchedWindowId
     }
 
-    private fun countVisibleTextNodes(root: AccessibilityNodeInfo): Int {
+    private fun isOnScreenBounds(r: Rect): Boolean {
+        if (r.isEmpty) return false
+        val m = resources.displayMetrics
+        return r.right > 0 && r.bottom > 0 &&
+            r.left < m.widthPixels && r.top < m.heightPixels &&
+            r.centerX() in 0 until m.widthPixels &&
+            r.centerY() in 0 until m.heightPixels
+    }
+
+    /** 返回 `(isVisibleToUser 文本节点数, 屏内全部合法 bounds 文本节点数)`。 */
+    private fun countTextNodes(root: AccessibilityNodeInfo): Pair<Int, Int> {
         var visibleTextCount = 0
+        var onScreenTextCount = 0
+        val r = Rect()
         TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser) return@walk
-            if (!n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()) {
-                visibleTextCount++
-            }
+            if (n.text.isNullOrBlank() && n.contentDescription.isNullOrBlank()) return@walk
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r)) return@walk
+            onScreenTextCount++
+            if (n.isVisibleToUser) visibleTextCount++
         }
-        return visibleTextCount
+        return visibleTextCount to onScreenTextCount
     }
 
     private fun isOnWechatHomeScreen(root: AccessibilityNodeInfo): Boolean {
         val m = resources.displayMetrics
-        var hasWechatTab = false
-        var hasContactsTab = false
+        val minTabTop = (m.heightPixels * 0.85).toInt()
         val r = Rect()
-        TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser) return@walk
-            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-            n.getBoundsInScreen(r)
-            if (r.top >= (m.heightPixels * 0.85).toInt()) {
-                if (t == "微信" || t == "Chats") hasWechatTab = true
-                if (t == "通讯录" || t == "Contacts") hasContactsTab = true
+        fun detect(requireVisible: Boolean): Boolean {
+            var hasWechatTab = false
+            var hasContactsTab = false
+            TreeDumper.walk(root) { n ->
+                if (requireVisible && !n.isVisibleToUser) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                if (t != "微信" && t != "Chats" && t != "通讯录" && t != "Contacts") return@walk
+                n.getBoundsInScreen(r)
+                if (isOnScreenBounds(r) && r.top >= minTabTop) {
+                    if (t == "微信" || t == "Chats") hasWechatTab = true
+                    if (t == "通讯录" || t == "Contacts") hasContactsTab = true
+                }
             }
+            return hasWechatTab && hasContactsTab
         }
-        return hasWechatTab && hasContactsTab
+        return detect(requireVisible = true) || detect(requireVisible = false)
     }
 
     /**
@@ -282,7 +300,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         val candidates = deduped.mapIndexed { idx, entry ->
             val r = entry.root
-            val visibleTexts = countVisibleTextNodes(r)
+            val (visibleTexts, onScreenTexts) = countTextNodes(r)
             val composerReady = isChatComposerReady(r)
             val targetReady = !chat.isNullOrEmpty() && composerReady && titleMatches(r, chat, expectedGroup)
             val onHome = isOnWechatHomeScreen(r)
@@ -298,6 +316,7 @@ class BotAccessibilityService : AccessibilityService() {
                 isTargetChatReady = targetReady,
                 isOnWechatHome = onHome,
                 hasInteractiveUi = interactive,
+                onScreenTextCount = onScreenTexts,
             )
         }
 
@@ -325,11 +344,40 @@ class BotAccessibilityService : AccessibilityService() {
             if (pkg.isNotEmpty()) pkgs.add(pkg)
             if (pkg == PrivateShare.WECHAT) {
                 val nodes = runCatching { countNodes(r) }.getOrDefault(-1)
-                wechatSummaries.add("w${w.id}(t=${w.type},act=${w.isActive},foc=${w.isFocused},n=$nodes)")
+                val (visTexts, allTexts) = runCatching { countTextNodes(r) }.getOrDefault(-1 to -1)
+                wechatSummaries.add("w${w.id}(t=${w.type},act=${w.isActive},foc=${w.isFocused},n=$nodes,vt=$visTexts,at=$allTexts)")
             }
         }
         val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull() ?: "null"
         return "windows=${allWindows.size} active_pkg=$activePkg visible_pkgs=${pkgs.sorted()} wechat=$wechatSummaries"
+    }
+
+    /**
+     * 供 `CommandRunner` 写入失败回执 `diag` 字段的紧凑无 PII 诊断串（绝不含聊天名/联系人/正文/凭据）。
+     */
+    fun voiceDiagSummary(): String {
+        val allWindows = runCatching { windows }.getOrDefault(emptyList())
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull() ?: "null"
+        var targetWins = 0
+        var maxNodes = 0
+        var maxVisTexts = 0
+        var maxAllTexts = 0
+        fun inspect(r: AccessibilityNodeInfo) {
+            if (r.packageName?.toString() != PrivateShare.WECHAT) return
+            targetWins++
+            val nodes = runCatching { countNodes(r) }.getOrDefault(0)
+            val (visTexts, allTexts) = runCatching { countTextNodes(r) }.getOrDefault(0 to 0)
+            if (nodes > maxNodes) maxNodes = nodes
+            if (visTexts > maxVisTexts) maxVisTexts = visTexts
+            if (allTexts > maxAllTexts) maxAllTexts = allTexts
+        }
+        for (w in allWindows) {
+            w.root?.let(::inspect)
+        }
+        if (targetWins == 0) {
+            runCatching { rootInActiveWindow }.getOrNull()?.let(::inspect)
+        }
+        return "root_pkg=$activePkg|wins=${allWindows.size}|target_wins=$targetWins|max_nodes=$maxNodes|vis_texts=$maxVisTexts|all_texts=$maxAllTexts"
     }
 
     private fun launchPackageToForeground(targetPkg: String, usePendingIntent: Boolean) {
@@ -433,34 +481,43 @@ class BotAccessibilityService : AccessibilityService() {
 
         // Ensure the "微信" (Chats) tab is selected on home.
         homeRootInitial?.let { homeRoot ->
-            var chatsTab: AccessibilityNodeInfo? = null
-            val r = Rect()
-            TreeDumper.walk(homeRoot) { n ->
-                if (chatsTab != null || !n.isVisibleToUser) return@walk
-                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                n.getBoundsInScreen(r)
-                if (r.top >= (m.heightPixels * 0.85).toInt() && (t == "微信" || t == "Chats")) {
-                    chatsTab = n
+            fun findChatsTab(requireVisible: Boolean): AccessibilityNodeInfo? {
+                var hit: AccessibilityNodeInfo? = null
+                val r = Rect()
+                TreeDumper.walk(homeRoot) { n ->
+                    if (hit != null || (requireVisible && !n.isVisibleToUser)) return@walk
+                    val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+                    if (t != "微信" && t != "Chats") return@walk
+                    n.getBoundsInScreen(r)
+                    if (isOnScreenBounds(r) && r.top >= (m.heightPixels * 0.85).toInt()) {
+                        hit = n
+                    }
                 }
+                return hit
             }
-            chatsTab?.let { click(it); humanPause(350, 600) }
+            (findChatsTab(requireVisible = true) ?: findChatsTab(requireVisible = false))
+                ?.let { click(it); humanPause(350, 600) }
         }
 
         fun collectRows(root: AccessibilityNodeInfo): Pair<List<ChatSearchMatch.RowItem>, List<AccessibilityNodeInfo>> {
-            val items = mutableListOf<ChatSearchMatch.RowItem>()
-            val nodes = mutableListOf<AccessibilityNodeInfo>()
-            val r = Rect()
-            TreeDumper.walk(root) { n ->
-                if (!n.isVisibleToUser || n.isEditable) return@walk
-                val t = n.text?.toString()?.trim().orEmpty()
-                if (t.isEmpty()) return@walk
-                n.getBoundsInScreen(r)
-                if (r.isEmpty || r.top < minRowTop) return@walk
-                val idx = nodes.size
-                nodes.add(n)
-                items.add(ChatSearchMatch.RowItem(idx, t, r.top, r.bottom))
+            fun scan(requireVisible: Boolean): Pair<List<ChatSearchMatch.RowItem>, List<AccessibilityNodeInfo>> {
+                val items = mutableListOf<ChatSearchMatch.RowItem>()
+                val nodes = mutableListOf<AccessibilityNodeInfo>()
+                val r = Rect()
+                TreeDumper.walk(root) { n ->
+                    if (n.isEditable || (requireVisible && !n.isVisibleToUser)) return@walk
+                    val t = n.text?.toString()?.trim().orEmpty()
+                    if (t.isEmpty()) return@walk
+                    n.getBoundsInScreen(r)
+                    if (!isOnScreenBounds(r) || r.top < minRowTop) return@walk
+                    val idx = nodes.size
+                    nodes.add(n)
+                    items.add(ChatSearchMatch.RowItem(idx, t, r.top, r.bottom))
+                }
+                return items to nodes
             }
-            return items to nodes
+            val visibleRows = scan(requireVisible = true)
+            return if (visibleRows.first.isNotEmpty()) visibleRows else scan(requireVisible = false)
         }
 
         fun clickAndVerify(node: AccessibilityNodeInfo): Int {
@@ -1286,13 +1343,19 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun findSearchEntry(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        var hit: AccessibilityNodeInfo? = null
-        TreeDumper.walk(root) { n ->
-            if (hit != null || !n.isVisibleToUser) return@walk
-            val label = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
-            if (n.isEditable || label == "搜索" || label.startsWith("搜索")) hit = n
+        fun search(requireVisible: Boolean): AccessibilityNodeInfo? {
+            var hit: AccessibilityNodeInfo? = null
+            val r = Rect()
+            TreeDumper.walk(root) { n ->
+                if (hit != null || (requireVisible && !n.isVisibleToUser)) return@walk
+                val label = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
+                if (!(n.isEditable || label == "搜索" || label.startsWith("搜索"))) return@walk
+                n.getBoundsInScreen(r)
+                if (isOnScreenBounds(r)) hit = n
+            }
+            return hit
         }
-        return hit
+        return search(requireVisible = true) ?: search(requireVisible = false)
     }
 
     private fun searchChat(chat: String, checkRoute: () -> Unit): List<AccessibilityNodeInfo> {
@@ -1992,59 +2055,87 @@ class BotAccessibilityService : AccessibilityService() {
     ): Boolean {
         val m = resources.displayMetrics
         val limit = m.heightPixels * 0.15
-        var hit = false
-        var headerBottom = (m.heightPixels * 0.11).toInt()
         val r = Rect()
-        val topBarTexts = mutableListOf<String>()
-        TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser || n.isEditable) return@walk
-            val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
-            n.getBoundsInScreen(r)
-            if (!r.isEmpty && r.top < limit) {
-                val txt = n.text?.toString()?.trim()
-                if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-                val descText = n.contentDescription?.toString()?.trim()
-                if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
-                if (titleNameMatches(t, chat)) hit = true
-            }
-            val desc = n.contentDescription?.toString()?.trim()
-            if (r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
-                headerBottom = r.bottom
-            }
-        }
         val isWechat = root.packageName?.toString() == PrivateShare.WECHAT
-        if (expectedGroup == true) {
-            return groupHeaderMatches(topBarTexts, chat, requireMemberCount = isWechat)
+
+        // 安全红线：群人数后缀检测扫描全部屏内顶栏文本，防止双层遮挡掩盖群聊特征。
+        val allOnScreenTopBar = mutableListOf<String>()
+        TreeDumper.walk(root) { n ->
+            if (n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r) || r.top >= limit) return@walk
+            val txt = n.text?.toString()?.trim()
+            if (!txt.isNullOrEmpty()) allOnScreenTopBar.add(txt)
+            val descText = n.contentDescription?.toString()?.trim()
+            if (!descText.isNullOrEmpty() && descText != txt) allOnScreenTopBar.add(descText)
         }
-        if (expectedGroup == false && dmHeaderRejectsGroup(topBarTexts)) {
+        if (expectedGroup == false && dmHeaderRejectsGroup(allOnScreenTopBar)) {
             return false
         }
-        if (hit) return true
-        if (!isWechat) return false
 
-        val halfWidth = m.widthPixels / 2
-        val headerTexts = mutableListOf<String>()
-        val leftAvatarOwners = mutableListOf<String>()
-        TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser || n.isEditable) return@walk
-            n.getBoundsInScreen(r)
-            if (r.isEmpty) return@walk
-            val text = n.text?.toString()?.trim()
-            if (!text.isNullOrEmpty() && r.centerY() < headerBottom) {
-                headerTexts.add(text)
+        fun checkTier(requireVisible: Boolean): Boolean {
+            var hit = false
+            var headerBottom = (m.heightPixels * 0.11).toInt()
+            val topBarTexts = mutableListOf<String>()
+            TreeDumper.walk(root) { n ->
+                if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
+                n.getBoundsInScreen(r)
+                if (isOnScreenBounds(r) && r.top < limit) {
+                    val txt = n.text?.toString()?.trim()
+                    if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
+                    val descText = n.contentDescription?.toString()?.trim()
+                    if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
+                    if (titleNameMatches(t, chat)) hit = true
+                }
+                val desc = n.contentDescription?.toString()?.trim()
+                if (isOnScreenBounds(r) && r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
+                    headerBottom = r.bottom
+                }
             }
-            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
-                extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
+            if (expectedGroup == true) {
+                return groupHeaderMatches(topBarTexts, chat, requireMemberCount = isWechat)
             }
+            if (expectedGroup == false && dmHeaderRejectsGroup(topBarTexts)) {
+                return false
+            }
+            if (hit) return true
+            if (!isWechat) return false
+
+            val halfWidth = m.widthPixels / 2
+            val headerTexts = mutableListOf<String>()
+            val leftAvatarOwners = mutableListOf<String>()
+            TreeDumper.walk(root) { n ->
+                if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
+                n.getBoundsInScreen(r)
+                if (!isOnScreenBounds(r)) return@walk
+                val text = n.text?.toString()?.trim()
+                if (!text.isNullOrEmpty() && r.centerY() < headerBottom) {
+                    headerTexts.add(text)
+                }
+                if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                    extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
+                }
+            }
+            return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
         }
-        return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
+
+        return checkTier(requireVisible = true) || checkTier(requireVisible = false)
     }
 
-    /** 屏幕上恰好一个可见的可编辑框才算数；多于一个说明不在普通聊天界面。 */
+    /** 屏幕上恰好一个屏内可编辑框才算数；优先 `isVisibleToUser=true`，遮挡态回退到屏内合法 bounds 节点。 */
     private fun findEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val found = mutableListOf<AccessibilityNodeInfo>()
-        TreeDumper.walk(root) { n -> if (n.isEditable && n.isVisibleToUser) found.add(n) }
-        return found.singleOrNull()
+        val visible = mutableListOf<AccessibilityNodeInfo>()
+        val onScreen = mutableListOf<AccessibilityNodeInfo>()
+        val r = Rect()
+        TreeDumper.walk(root) { n ->
+            if (!n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r)) return@walk
+            onScreen.add(n)
+            if (n.isVisibleToUser) visible.add(n)
+        }
+        return if (visible.isNotEmpty()) visible.singleOrNull() else onScreen.singleOrNull()
     }
 
     private fun collectComposerNodes(
@@ -2054,12 +2145,12 @@ class BotAccessibilityService : AccessibilityService() {
         val rawNodes = mutableListOf<AccessibilityNodeInfo>()
         val r = Rect()
         TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser || n.isEditable) return@walk
+            if (n.isEditable) return@walk
             val text = n.text?.toString()
             val desc = n.contentDescription?.toString()
             if (text.isNullOrBlank() && desc.isNullOrBlank()) return@walk
             n.getBoundsInScreen(r)
-            if (r.isEmpty) return@walk
+            if (!isOnScreenBounds(r)) return@walk
             val idx = rawNodes.size
             rawNodes.add(n)
             items.add(
@@ -2153,38 +2244,50 @@ class BotAccessibilityService : AccessibilityService() {
     ): Pair<VoiceChatPrepare.WindowSnapshot, List<AccessibilityNodeInfo>> {
         val m = resources.displayMetrics
         val limit = m.heightPixels * 0.15
-        var headerBottom = (m.heightPixels * 0.11).toInt()
+        val halfWidth = m.widthPixels / 2
         val r = Rect()
+
+        // 群安全红线：topBarTexts 收集屏内全部顶栏节点，确保任何被遮挡的群人数/群特征节点均无法漏检。
         val topBarTexts = mutableListOf<String>()
+        var headerBottom = (m.heightPixels * 0.11).toInt()
         TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser || n.isEditable) return@walk
+            if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
-            if (r.isEmpty) return@walk
-            if (r.top < limit) {
+            if (!isOnScreenBounds(r) || r.top >= limit) return@walk
+            val txt = n.text?.toString()?.trim()
+            if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
+            val descText = n.contentDescription?.toString()?.trim()
+            if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
+            if ((descText == "更多信息" || descText == "Chat info") && r.bottom > 0) {
+                headerBottom = r.bottom
+            }
+        }
+
+        fun collectHeaderAndAvatars(requireVisible: Boolean): Pair<List<String>, List<String>> {
+            val headers = mutableListOf<String>()
+            val avatars = mutableListOf<String>()
+            TreeDumper.walk(root) { n ->
+                if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
+                n.getBoundsInScreen(r)
+                if (!isOnScreenBounds(r)) return@walk
                 val txt = n.text?.toString()?.trim()
-                if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-                val descText = n.contentDescription?.toString()?.trim()
-                if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
-                if ((descText == "更多信息" || descText == "Chat info") && r.bottom > 0) {
-                    headerBottom = r.bottom
+                if (!txt.isNullOrEmpty() && r.centerY() < headerBottom) {
+                    headers.add(txt)
+                }
+                if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                    extractAvatarOwner(n.contentDescription?.toString())?.let { avatars.add(it) }
                 }
             }
+            return headers to avatars
         }
-        val halfWidth = m.widthPixels / 2
-        val headerTexts = mutableListOf<String>()
-        val leftAvatarOwners = mutableListOf<String>()
-        TreeDumper.walk(root) { n ->
-            if (!n.isVisibleToUser || n.isEditable) return@walk
-            n.getBoundsInScreen(r)
-            if (r.isEmpty) return@walk
-            val txt = n.text?.toString()?.trim()
-            if (!txt.isNullOrEmpty() && r.centerY() < headerBottom) {
-                headerTexts.add(txt)
-            }
-            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
-                extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
-            }
+
+        val (visHeaders, visAvatars) = collectHeaderAndAvatars(requireVisible = true)
+        val (headerTexts, leftAvatarOwners) = if (visHeaders.isNotEmpty() || visAvatars.isNotEmpty()) {
+            visHeaders to visAvatars
+        } else {
+            collectHeaderAndAvatars(requireVisible = false)
         }
+
         val (composerNodes, rawNodes) = collectComposerNodes(root)
         val snapshot = VoiceChatPrepare.WindowSnapshot(
             windowId = root.windowId,

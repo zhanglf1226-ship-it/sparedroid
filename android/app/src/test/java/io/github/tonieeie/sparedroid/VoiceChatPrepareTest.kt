@@ -807,4 +807,176 @@ class VoiceChatPrepareTest {
         assertEquals(21, receipt.windowId)
         assertEquals(1_798_630_000.75, receipt.preparedAtSec, 0.001)
     }
+
+    @Test
+    fun handlesAndroid16DualLayerOccludedWeChatWhereAllMainWindowNodesHaveVisibleFalse() {
+        // Android 16 real-device occlusion bug:
+        // Upper layer=0 empty shell (2 nodes, visible=true) overlaps lower layer=1 real WeChat window
+        // (85 nodes, 24 on-screen texts, ALL nodes marked isVisibleToUser=false -> visibleTextCount=0).
+        val upperShellLayer0 = VoiceChatPrepare.WindowCandidate(
+            index = 0,
+            windowId = 30,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isApplicationWindow = true,
+            isActiveOrFocused = true,
+            nodeCount = 2,
+            visibleTextCount = 0,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = false,
+            onScreenTextCount = 0,
+        )
+        val occludedMainLayer1 = VoiceChatPrepare.WindowCandidate(
+            index = 1,
+            windowId = 31,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            isApplicationWindow = true,
+            isActiveOrFocused = true,
+            nodeCount = 85,
+            visibleTextCount = 0,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = false,
+            onScreenTextCount = 24,
+        )
+        val launcherWindow = VoiceChatPrepare.WindowCandidate(
+            index = 2,
+            windowId = 1,
+            packageName = "com.android.launcher3",
+            isApplicationWindow = true,
+            isActiveOrFocused = true,
+            nodeCount = 50,
+            visibleTextCount = 15,
+            isTargetChatReady = false,
+            isOnWechatHome = false,
+            hasInteractiveUi = true,
+            onScreenTextCount = 15,
+        )
+
+        // Pure empty shell + launcher3 must still be rejected.
+        assertNull(
+            VoiceChatPrepare.selectBestTargetWindow(
+                listOf(upperShellLayer0, launcherWindow),
+                VoiceChatPrepare.WECHAT_PACKAGE,
+            )
+        )
+
+        // Occluded layer=1 real WeChat window (visibleTextCount=0, nodeCount=85, onScreenTextCount=24) MUST be chosen.
+        val chosen = VoiceChatPrepare.selectBestTargetWindow(
+            listOf(upperShellLayer0, occludedMainLayer1, launcherWindow),
+            VoiceChatPrepare.WECHAT_PACKAGE,
+        )
+        assertNotNull(chosen)
+        assertEquals(31, chosen!!.windowId)
+        assertTrue(VoiceChatPrepare.isWechatLaunchReady(chosen.toLaunchState(), VoiceChatPrepare.WECHAT_PACKAGE))
+
+        // Occluded bottom-bar buttons (visible=false, clickable=true, valid on-screen bounds) MUST match,
+        // while non-clickable bubbles and off-screen nodes are STILL strictly rejected!
+        val occludedSwitchToVoice = VoiceChatPrepare.ComposerNode(
+            index = 1,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = null,
+            contentDescription = "切换到按住说话",
+            bounds = VoiceChatPrepare.UiBounds(16, 2420, 136, 2554),
+            visible = false,
+            clickable = true,
+            className = "android.widget.ImageButton",
+        )
+        val occludedHoldBtn = VoiceChatPrepare.ComposerNode(
+            index = 2,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = "按住 说话",
+            contentDescription = null,
+            bounds = VoiceChatPrepare.UiBounds(180, 2420, 900, 2554),
+            visible = false,
+            clickable = true,
+            className = "android.widget.Button",
+        )
+        val occludedFakeBubble = VoiceChatPrepare.ComposerNode(
+            index = 3,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = "按住说话",
+            contentDescription = null,
+            bounds = VoiceChatPrepare.UiBounds(180, 2420, 900, 2554),
+            visible = false,
+            clickable = false,
+            className = "android.widget.TextView",
+        )
+        val offScreenHold = VoiceChatPrepare.ComposerNode(
+            index = 4,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = "按住 说话",
+            contentDescription = null,
+            bounds = VoiceChatPrepare.UiBounds(1200, 2420, 1900, 2554),
+            visible = false,
+            clickable = true,
+            className = "android.widget.Button",
+        )
+        val occludedSwitchToKb = VoiceChatPrepare.ComposerNode(
+            index = 5,
+            packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+            text = null,
+            contentDescription = "切换到键盘",
+            bounds = VoiceChatPrepare.UiBounds(16, 2420, 136, 2554),
+            visible = false,
+            clickable = true,
+            className = "android.widget.ImageButton",
+        )
+
+        assertNull(VoiceChatPrepare.findVoiceHoldNode(listOf(occludedFakeBubble, offScreenHold), screenH, screenW))
+        assertEquals(occludedHoldBtn, VoiceChatPrepare.findVoiceHoldNode(listOf(occludedFakeBubble, offScreenHold, occludedHoldBtn), screenH, screenW))
+        assertEquals(occludedSwitchToVoice, VoiceChatPrepare.findSwitchToVoiceNode(listOf(occludedSwitchToKb, occludedSwitchToVoice), screenW, screenH))
+        assertEquals(occludedSwitchToKb, VoiceChatPrepare.findSwitchToKeyboardNode(listOf(occludedSwitchToVoice, occludedSwitchToKb), screenW, screenH))
+
+        // When BOTH a visible=true and visible=false hold button exist, visible=true MUST win.
+        val visibleHoldBtn = holdNode(index = 6, left = 180, top = 2400, right = 900, bottom = 2520)
+        assertEquals(visibleHoldBtn, VoiceChatPrepare.findVoiceHoldNode(listOf(occludedHoldBtn, visibleHoldBtn), screenH, screenW))
+
+        // End-to-end prepareVoiceChat succeeds across occluded ensureAppInForeground -> openChat -> switch -> receipt.
+        var inVoiceMode = false
+        var launches = 0
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { _, cleanApp ->
+                val state = VoiceChatPrepare.ensureAppInForeground(
+                    targetPackage = cleanApp,
+                    primaryLaunch = { launches++ },
+                    fallbackLaunch = { launches++ },
+                    readForegroundState = {
+                        VoiceChatPrepare.selectBestTargetWindow(
+                            listOf(upperShellLayer0, occludedMainLayer1, launcherWindow),
+                            cleanApp,
+                        )?.toLaunchState()
+                    },
+                    waitForReady = { _, probe -> probe() },
+                )
+                assertEquals(31, state.windowId)
+                31
+            },
+            readWindow = {
+                if (inVoiceMode) {
+                    snapshot(windowId = 31, headers = listOf("0xFehling"), nodes = listOf(occludedSwitchToKb, occludedHoldBtn))
+                } else {
+                    snapshot(windowId = 31, headers = listOf("0xFehling"), nodes = listOf(occludedSwitchToVoice))
+                }
+            },
+            clickNode = { node ->
+                assertEquals(1, node.index)
+                inVoiceMode = true
+                true
+            },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_635_000_500L },
+        )
+
+        assertEquals(0, launches)
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, receipt.packageName)
+        assertFalse(receipt.isGroup)
+        assertEquals(540, receipt.holdX)
+        assertEquals(2487, receipt.holdY)
+        assertEquals("540,2487", receipt.holdCoords)
+        assertEquals(31, receipt.windowId)
+        assertEquals(1_798_635_000.5, receipt.preparedAtSec, 0.001)
+    }
 }
