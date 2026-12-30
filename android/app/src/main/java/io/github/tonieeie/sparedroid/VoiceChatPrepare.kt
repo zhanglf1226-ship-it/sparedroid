@@ -547,8 +547,9 @@ object VoiceChatPrepare {
         if (cleanTopBar.any { normalizeUiText(it) == cleanChat }) {
             return
         }
-        val nonNavTopBar = cleanTopBar.filter { !isNavigationOrUnreadBadge(it) && it != cleanChat }
-        if (dmAvatarsMatchChat(cleanHeaders + nonNavTopBar, snapshot.leftAvatarOwners, cleanChat)) {
+        // 头像兜底只把标题带 cleanHeaders 当作冲突集。
+        // 顶栏扫描带里低于 headerBottom 的气泡/时间戳不得再阻断已匹配的来信头像。
+        if (dmAvatarsMatchChat(cleanHeaders, snapshot.leftAvatarOwners, cleanChat)) {
             return
         }
         throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")
