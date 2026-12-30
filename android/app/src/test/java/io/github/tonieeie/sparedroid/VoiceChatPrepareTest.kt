@@ -185,6 +185,29 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun snapshotBadgeTitleAndAvatarFallbackRulesStayStrict() {
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("返回", "38", "0xFehling", "更多信息"), leftAvatars = listOf("0xFehling")),
+            expectedChat = "0xFehling",
+            expectedWindowId = 42,
+        )
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("38", "其他联系人"), leftAvatars = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("0xFehling(3)"), topBar = listOf("0xFehling(3)"), leftAvatars = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+    }
+
+    @Test
     fun wecomExactTitleIsAcceptedByPrivateWindowTitleEvaluator() {
         assertTrue(titleNameMatches("Alice", "Alice"))
     }

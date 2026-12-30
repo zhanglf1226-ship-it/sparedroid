@@ -2417,9 +2417,11 @@ class BotAccessibilityService : AccessibilityService() {
                 if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
                 n.getBoundsInScreen(r)
                 if (!isOnScreenBounds(r)) return@walk
-                val txt = normalizeUiText(n.text?.toString())
-                if (txt.isNotEmpty() && r.centerY() < headerBottom && !isFixedNavigationLabel(txt)) {
-                    headers.add(txt)
+                if (r.centerY() < headerBottom) {
+                    listOf(n.text?.toString(), n.contentDescription?.toString()).forEach { raw ->
+                        val text = normalizeUiText(raw)
+                        if (text.isNotEmpty() && !isNavigationOrUnreadBadge(text)) headers.add(text)
+                    }
                 }
                 if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
                     extractAvatarOwner(n.contentDescription?.toString())?.let { avatars.add(it) }
