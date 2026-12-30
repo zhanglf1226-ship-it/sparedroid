@@ -185,28 +185,151 @@ class BotAccessibilityService : AccessibilityService() {
         return matchedWindowId
     }
 
-    private fun foregroundAppRoot(targetPkg: String): AccessibilityNodeInfo? {
-        val activeRoot = rootInActiveWindow?.also { runCatching { it.refresh() } }
-        val activePkg = activeRoot?.packageName?.toString()
-        if (!activePkg.isNullOrEmpty() && activePkg != targetPkg) {
-            return null
-        }
-        val candidates = buildList {
-            windows
-                .filter {
-                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
-                        (it.isActive || it.isFocused)
-                }
-                .forEach { w ->
-                    w.root?.also { runCatching { it.refresh() } }
-                        ?.takeIf { it.packageName?.toString() == targetPkg }
-                        ?.let(::add)
-                }
-            if (activeRoot != null && activePkg == targetPkg) {
-                add(activeRoot)
+    private fun countVisibleTextNodes(root: AccessibilityNodeInfo): Int {
+        var visibleTextCount = 0
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser) return@walk
+            if (!n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()) {
+                visibleTextCount++
             }
         }
-        return candidates.maxByOrNull { countNodes(it) }
+        return visibleTextCount
+    }
+
+    private fun isOnWechatHomeScreen(root: AccessibilityNodeInfo): Boolean {
+        val m = resources.displayMetrics
+        var hasWechatTab = false
+        var hasContactsTab = false
+        val r = Rect()
+        TreeDumper.walk(root) { n ->
+            if (!n.isVisibleToUser) return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+            n.getBoundsInScreen(r)
+            if (r.top >= (m.heightPixels * 0.85).toInt()) {
+                if (t == "微信" || t == "Chats") hasWechatTab = true
+                if (t == "通讯录" || t == "Contacts") hasContactsTab = true
+            }
+        }
+        return hasWechatTab && hasContactsTab
+    }
+
+    /**
+     * 遍历所有无障碍窗口（优先 `TYPE_APPLICATION`，同时检查 `rootInActiveWindow`），
+     * 收集全部 `packageName == targetPkg` 的非空候选窗口根并按节点丰富度与真实微信 UI 控件评分选出主窗口。
+     *
+     * Android 14–16 上 `rootInActiveWindow` 常滞后指向 `com.android.systemui` 或 `launcher3`，
+     * 且微信 8.x 前台常同时存在多层 `TYPE_APPLICATION` 窗口（空壳/浮层 + 主窗）；
+     * 因此绝不因 `rootInActiveWindow` 为其他包而短路，仅当不存在任何已渲染的 `targetPkg` 窗口时返回 `null`。
+     */
+    private fun selectForegroundTargetWindow(
+        targetPkg: String,
+        chat: String? = null,
+        expectedGroup: Boolean? = null,
+    ): Pair<AccessibilityNodeInfo, VoiceChatPrepare.LaunchWindowState>? {
+        data class RawEntry(
+            val root: AccessibilityNodeInfo,
+            val isApplicationWindow: Boolean,
+            val isActiveOrFocused: Boolean,
+            val nodeCount: Int,
+        )
+
+        val rawEntries = mutableListOf<RawEntry>()
+        windows.forEach { w ->
+            val r = w.root ?: return@forEach
+            runCatching { r.refresh() }
+            if (r.packageName?.toString() != targetPkg) return@forEach
+            val nodes = countNodes(r)
+            if (nodes <= 0) return@forEach
+            rawEntries.add(
+                RawEntry(
+                    root = r,
+                    isApplicationWindow = w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    isActiveOrFocused = w.isActive || w.isFocused,
+                    nodeCount = nodes,
+                )
+            )
+        }
+        rootInActiveWindow?.let { activeRoot ->
+            runCatching { activeRoot.refresh() }
+            if (activeRoot.packageName?.toString() == targetPkg) {
+                val nodes = countNodes(activeRoot)
+                if (nodes > 0) {
+                    rawEntries.add(
+                        RawEntry(
+                            root = activeRoot,
+                            isApplicationWindow = true,
+                            isActiveOrFocused = true,
+                            nodeCount = nodes,
+                        )
+                    )
+                }
+            }
+        }
+        if (rawEntries.isEmpty()) return null
+
+        val deduped = rawEntries
+            .groupBy { it.root.windowId }
+            .values
+            .map { sameWin ->
+                sameWin.maxWith(
+                    compareBy<RawEntry>(
+                        { if (it.isApplicationWindow) 1 else 0 },
+                        { it.nodeCount },
+                        { if (it.isActiveOrFocused) 1 else 0 },
+                    )
+                )
+            }
+
+        val candidates = deduped.mapIndexed { idx, entry ->
+            val r = entry.root
+            val visibleTexts = countVisibleTextNodes(r)
+            val composerReady = isChatComposerReady(r)
+            val targetReady = !chat.isNullOrEmpty() && composerReady && titleMatches(r, chat, expectedGroup)
+            val onHome = isOnWechatHomeScreen(r)
+            val interactive = composerReady || onHome || findSearchEntry(r) != null
+            VoiceChatPrepare.WindowCandidate(
+                index = idx,
+                windowId = r.windowId,
+                packageName = r.packageName?.toString(),
+                isApplicationWindow = entry.isApplicationWindow,
+                isActiveOrFocused = entry.isActiveOrFocused,
+                nodeCount = entry.nodeCount,
+                visibleTextCount = visibleTexts,
+                isTargetChatReady = targetReady,
+                isOnWechatHome = onHome,
+                hasInteractiveUi = interactive,
+            )
+        }
+
+        val best = VoiceChatPrepare.selectBestTargetWindow(candidates, targetPkg) ?: return null
+        return deduped[best.index].root to best.toLaunchState()
+    }
+
+    private fun foregroundAppRoot(
+        targetPkg: String,
+        chat: String? = null,
+        expectedGroup: Boolean? = null,
+    ): AccessibilityNodeInfo? =
+        selectForegroundTargetWindow(targetPkg, chat, expectedGroup)?.first
+
+    /**
+     * 脱敏窗口诊断摘要（仅包含窗口总数、包名集合与各窗口类型/焦点/节点数，绝不包含任何聊天正文、联系人名或凭据）。
+     */
+    fun voiceWindowDiagnostics(): String {
+        val allWindows = runCatching { windows }.getOrDefault(emptyList())
+        val pkgs = linkedSetOf<String>()
+        val wechatSummaries = mutableListOf<String>()
+        for (w in allWindows) {
+            val r = w.root ?: continue
+            val pkg = r.packageName?.toString()?.trim().orEmpty()
+            if (pkg.isNotEmpty()) pkgs.add(pkg)
+            if (pkg == PrivateShare.WECHAT) {
+                val nodes = runCatching { countNodes(r) }.getOrDefault(-1)
+                wechatSummaries.add("w${w.id}(t=${w.type},act=${w.isActive},foc=${w.isFocused},n=$nodes)")
+            }
+        }
+        val activePkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull() ?: "null"
+        return "windows=${allWindows.size} active_pkg=$activePkg visible_pkgs=${pkgs.sorted()} wechat=$wechatSummaries"
     }
 
     private fun launchPackageToForeground(targetPkg: String, usePendingIntent: Boolean) {
@@ -257,45 +380,6 @@ class BotAccessibilityService : AccessibilityService() {
         val m = resources.displayMetrics
         val minRowTop = (m.heightPixels * 0.11).toInt()
 
-        fun isOnWechatHome(root: AccessibilityNodeInfo): Boolean {
-            var hasWechatTab = false
-            var hasContactsTab = false
-            val r = Rect()
-            TreeDumper.walk(root) { n ->
-                if (!n.isVisibleToUser) return@walk
-                val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
-                n.getBoundsInScreen(r)
-                if (r.top >= (m.heightPixels * 0.85).toInt()) {
-                    if (t == "微信" || t == "Chats") hasWechatTab = true
-                    if (t == "通讯录" || t == "Contacts") hasContactsTab = true
-                }
-            }
-            return hasWechatTab && hasContactsTab
-        }
-
-        fun inspectLaunchRoot(root: AccessibilityNodeInfo): VoiceChatPrepare.LaunchWindowState {
-            var visibleTextCount = 0
-            TreeDumper.walk(root) { n ->
-                if (!n.isVisibleToUser) return@walk
-                if (!n.text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()) {
-                    visibleTextCount++
-                }
-            }
-            val composerReady = isChatComposerReady(root)
-            val targetReady = composerReady && titleMatches(root, chat, expectedGroup)
-            val onHome = isOnWechatHome(root)
-            val interactive = composerReady || onHome || findSearchEntry(root) != null
-            return VoiceChatPrepare.LaunchWindowState(
-                windowId = root.windowId,
-                packageName = root.packageName?.toString(),
-                isActiveOrFocused = true,
-                visibleTextCount = visibleTextCount,
-                isTargetChatReady = targetReady,
-                isOnWechatHome = onHome,
-                hasInteractiveUi = interactive,
-            )
-        }
-
         fun bringTargetToForeground(): VoiceChatPrepare.LaunchWindowState =
             VoiceChatPrepare.ensureAppInForeground(
                 targetPackage = targetPkg,
@@ -304,7 +388,9 @@ class BotAccessibilityService : AccessibilityService() {
                         .onFailure { if (it is CmdError) throw it }
                 },
                 fallbackLaunch = { launchPackageToForeground(targetPkg, usePendingIntent = true) },
-                readForegroundState = { foregroundAppRoot(targetPkg)?.let(::inspectLaunchRoot) },
+                readForegroundState = {
+                    selectForegroundTargetWindow(targetPkg, chat, expectedGroup)?.second
+                },
                 waitForReady = { timeoutMs, probe -> waitFor(timeoutMs) { probe() } },
             )
 
@@ -320,14 +406,14 @@ class BotAccessibilityService : AccessibilityService() {
 
         // Step back up to 3 levels to return to the home chat list if we landed in another screen.
         repeat(3) {
-            val curRoot = waitFor(1_500) { foregroundAppRoot(targetPkg) }
-            if (curRoot == null) {
+            val curSelected = waitFor(1_500) { selectForegroundTargetWindow(targetPkg, chat, expectedGroup) }
+            if (curSelected == null) {
                 // If an earlier BACK exited WeChat back to launcher, bring WeChat back cleanly.
                 val recovered = bringTargetToForeground()
                 if (recovered.isTargetChatReady) return recovered.windowId
                 return@repeat
             }
-            val curState = inspectLaunchRoot(curRoot)
+            val curState = curSelected.second
             if (curState.isTargetChatReady) {
                 return curState.windowId
             }
@@ -339,10 +425,10 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // Ensure WeChat is actively in foreground on the home chat list (recover once if BACK exited it).
-        val homeRootInitial = waitFor(2_500) { foregroundAppRoot(targetPkg) } ?: run {
+        val homeRootInitial = waitFor(2_500) { foregroundAppRoot(targetPkg, chat, expectedGroup) } ?: run {
             val recovered = bringTargetToForeground()
             if (recovered.isTargetChatReady) return recovered.windowId
-            waitFor(2_500) { foregroundAppRoot(targetPkg) }
+            waitFor(2_500) { foregroundAppRoot(targetPkg, chat, expectedGroup) }
         }
 
         // Ensure the "微信" (Chats) tab is selected on home.
@@ -396,8 +482,11 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // First try an exact, unambiguous match on the visible home chat list.
-        val homeNow = waitFor(3_000) { foregroundAppRoot(targetPkg) }
-            ?: throw CmdError("not_target_app", "目标聊天应用未在前台：$targetPkg，当前屏幕：${describeForeground()}")
+        val homeNow = waitFor(3_000) { foregroundAppRoot(targetPkg, chat, expectedGroup) }
+            ?: run {
+                android.util.Log.i("SpareDroidVoice", "openChatViaLauncherSearch homeNow=null ${voiceWindowDiagnostics()}")
+                throw CmdError("not_target_app", "目标聊天应用未在前台：$targetPkg，${voiceWindowDiagnostics()}")
+            }
         val (homeItems, homeNodes) = collectRows(homeNow)
         when (val pickHome = ChatSearchMatch.pick(homeItems, chat, expectedGroup, minTop = minRowTop)) {
             is ChatSearchMatch.PickOutcome.Unique -> return clickAndVerify(homeNodes[pickHome.index])
@@ -478,41 +567,49 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         var lastNodes: List<AccessibilityNodeInfo> = emptyList()
-        val receipt = VoiceChatPrepare.prepare(
-            chat = chat,
-            app = cleanApp,
-            isGroup = false,
-            switchTimeoutMs = VoiceChatPrepare.DEFAULT_SWITCH_TIMEOUT_MS,
-            openChat = { cleanChat, targetApp ->
-                openChat(cleanChat, targetApp, expectedGroup = false, allowSearch = allowSearch)
-            },
-            readWindow = { expectedWindowId ->
-                fun findTargetRoot(): AccessibilityNodeInfo? {
-                    val roots = appRoots()
-                    return roots.firstOrNull {
-                        it.packageName?.toString() == PrivateShare.WECHAT && it.windowId == expectedWindowId
-                    } ?: foregroundAppRoot(PrivateShare.WECHAT)
-                        ?: roots.firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT }
-                }
-                val targetRoot = findTargetRoot() ?: waitFor(1_500) { findTargetRoot() }
-                if (targetRoot == null) {
-                    lastNodes = emptyList()
-                    null
-                } else {
-                    val (snapshot, nodes) = snapshotVoiceWindow(targetRoot)
-                    lastNodes = nodes
-                    snapshot
-                }
-            },
-            clickNode = { node ->
-                val target = lastNodes.getOrNull(node.index) ?: return@prepare false
-                click(target)
-            },
-            waitForHold = { timeoutMs, probe ->
-                waitFor(timeoutMs) { probe() }
-            },
-            nowMs = { System.currentTimeMillis() },
-        )
+        val receipt = try {
+            VoiceChatPrepare.prepare(
+                chat = chat,
+                app = cleanApp,
+                isGroup = false,
+                switchTimeoutMs = VoiceChatPrepare.DEFAULT_SWITCH_TIMEOUT_MS,
+                openChat = { cleanChat, targetApp ->
+                    openChat(cleanChat, targetApp, expectedGroup = false, allowSearch = allowSearch)
+                },
+                readWindow = { expectedWindowId ->
+                    fun findTargetRoot(): AccessibilityNodeInfo? {
+                        val roots = appRoots()
+                        return roots.firstOrNull {
+                            it.packageName?.toString() == PrivateShare.WECHAT && it.windowId == expectedWindowId
+                        } ?: foregroundAppRoot(PrivateShare.WECHAT, chat, false)
+                            ?: roots.firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT }
+                    }
+                    val targetRoot = findTargetRoot() ?: waitFor(1_500) { findTargetRoot() }
+                    if (targetRoot == null) {
+                        lastNodes = emptyList()
+                        null
+                    } else {
+                        val (snapshot, nodes) = snapshotVoiceWindow(targetRoot)
+                        lastNodes = nodes
+                        snapshot
+                    }
+                },
+                clickNode = { node ->
+                    val target = lastNodes.getOrNull(node.index) ?: return@prepare false
+                    click(target)
+                },
+                waitForHold = { timeoutMs, probe ->
+                    waitFor(timeoutMs) { probe() }
+                },
+                nowMs = { System.currentTimeMillis() },
+            )
+        } catch (e: CmdError) {
+            android.util.Log.i(
+                "SpareDroidVoice",
+                "prepareVoiceChat failed code=${e.code} ${voiceWindowDiagnostics()}"
+            )
+            throw e
+        }
 
         return JSONObject().apply {
             put("verified_title", receipt.verifiedTitle)

@@ -480,6 +480,14 @@ object CommandRunner {
             result.put("ok", true)
         } catch (e: CmdError) {
             result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
+            if (type == "prepare_voice_chat") {
+                runCatching {
+                    android.util.Log.i(
+                        "SpareDroidVoice",
+                        "command prepare_voice_chat failed code=${e.code} ${svc?.voiceWindowDiagnostics() ?: "svc=null"}"
+                    )
+                }
+            }
             // 失败时顺手带上当前界面，服务器那边能看出卡在哪
             if (!privateShare) {
                 runCatching { svc?.readScreen() }.getOrNull()?.let { result.put("screen_on_error", it) }
@@ -489,6 +497,14 @@ object CommandRunner {
             }
         } catch (e: Throwable) {
             result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
+            if (type == "prepare_voice_chat") {
+                runCatching {
+                    android.util.Log.i(
+                        "SpareDroidVoice",
+                        "command prepare_voice_chat exception=${e.javaClass.simpleName} ${svc?.voiceWindowDiagnostics() ?: "svc=null"}"
+                    )
+                }
+            }
         } finally {
             // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
