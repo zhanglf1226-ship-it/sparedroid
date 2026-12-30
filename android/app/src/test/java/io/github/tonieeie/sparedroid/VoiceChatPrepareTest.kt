@@ -141,6 +141,27 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun titleEvidenceUsesStrictExactNameBeforeAvatarFallback() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("Alice(1)"), topBar = listOf("Alice(1)"), leftAvatars = listOf("Alice")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun englishNavigationOnlyTopBarStillAllowsExactAvatarFallback() {
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("Back", "Chat Info"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+    }
+
+    @Test
     fun strictPrivateTitleRejectsParenthesizedDisplayNameAndEnglishNavigationFallbackWorks() {
         val parenthesized = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(
