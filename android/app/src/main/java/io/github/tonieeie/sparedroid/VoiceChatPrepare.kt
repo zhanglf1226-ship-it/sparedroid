@@ -13,6 +13,8 @@ object VoiceChatPrepare {
     const val DEFAULT_LAUNCH_PRIMARY_TIMEOUT_MS = 3_000L
     const val DEFAULT_LAUNCH_FALLBACK_TIMEOUT_MS = 4_500L
     const val MIN_RENDERED_TEXT_NODES = 4
+    const val MIN_OCCLUDED_NODE_COUNT = 10
+    const val MIN_OCCLUDED_TEXT_NODES = 2
 
     private val WHITESPACE_RE = Regex("""\s+""")
 
@@ -43,6 +45,17 @@ object VoiceChatPrepare {
         val centerX: Int get() = (left + right) / 2
         val centerY: Int get() = (top + bottom) / 2
         val area: Long get() = width.toLong() * height.toLong()
+
+        fun isOnScreen(screenWidth: Int, screenHeight: Int): Boolean {
+            if (isEmpty) return false
+            if (screenWidth > 0 && (right <= 0 || left >= screenWidth || centerX !in 0 until screenWidth)) {
+                return false
+            }
+            if (screenHeight > 0 && (bottom <= 0 || top >= screenHeight || centerY !in 0 until screenHeight)) {
+                return false
+            }
+            return true
+        }
     }
 
     data class ComposerNode(
@@ -69,6 +82,8 @@ object VoiceChatPrepare {
         val isTargetChatReady: Boolean,
         val isOnWechatHome: Boolean,
         val hasInteractiveUi: Boolean,
+        val nodeCount: Int = 0,
+        val onScreenTextCount: Int = visibleTextCount,
     )
 
     data class WindowCandidate(
@@ -82,6 +97,7 @@ object VoiceChatPrepare {
         val isTargetChatReady: Boolean,
         val isOnWechatHome: Boolean,
         val hasInteractiveUi: Boolean,
+        val onScreenTextCount: Int = visibleTextCount,
     ) {
         fun toLaunchState(): LaunchWindowState = LaunchWindowState(
             windowId = windowId,
@@ -91,11 +107,15 @@ object VoiceChatPrepare {
             isTargetChatReady = isTargetChatReady,
             isOnWechatHome = isOnWechatHome,
             hasInteractiveUi = hasInteractiveUi,
+            nodeCount = nodeCount,
+            onScreenTextCount = onScreenTextCount,
         )
     }
 
     /**
      * 判断多窗口候选之一是否为已渲染的目标应用真实窗口（排除其他包与节点稀少的空壳/闪屏窗口）。
+     * 兼容 Android 16 双层重叠窗口导致真实微信主窗节点全部 `isVisibleToUser=false` 的场景：
+     * 只要 `nodeCount >= 10 && onScreenTextCount >= 2`（或检出真实首页/输入栏/按住说话控件），即视为有效已渲染窗口。
      */
     fun isRenderedTargetCandidate(
         candidate: WindowCandidate,
@@ -106,15 +126,16 @@ object VoiceChatPrepare {
         return candidate.isTargetChatReady ||
             candidate.isOnWechatHome ||
             candidate.hasInteractiveUi ||
-            candidate.visibleTextCount >= MIN_RENDERED_TEXT_NODES
+            candidate.visibleTextCount >= MIN_RENDERED_TEXT_NODES ||
+            (candidate.nodeCount >= MIN_OCCLUDED_NODE_COUNT && candidate.onScreenTextCount >= MIN_OCCLUDED_TEXT_NODES)
     }
 
     /**
      * 从无障碍多窗口候选（`windows` + `rootInActiveWindow`）中选出最可信的目标应用主窗口。
      *
      * Android 14–16 上 `rootInActiveWindow` 常滞后指向 `com.android.systemui` / `launcher3` / 叠层，
-     * 且微信 8.x 前台常同时存在多层 `TYPE_APPLICATION` 窗口（如空壳/浮层 + 真实主窗）。
-     * 本函数绝不因其他包占焦而短路，仅在完全没有任何已渲染的目标包窗口时返回 `null`。
+     * 且微信 8.x 前台常同时存在多层 `TYPE_APPLICATION` 窗口（空壳/浮层叠在真实主窗之上，导致下层节点 `isVisibleToUser=false`）。
+     * 本函数优先给 `isVisibleToUser=true` 加分，但绝不丢弃被遮挡的真实主窗；仅在完全没有任何已渲染的目标包窗口时返回 `null`。
      */
     fun selectBestTargetWindow(
         candidates: List<WindowCandidate>,
@@ -128,6 +149,8 @@ object VoiceChatPrepare {
                     { if (it.isOnWechatHome) 1 else 0 },
                     { if (it.hasInteractiveUi) 1 else 0 },
                     { if (it.isApplicationWindow) 1 else 0 },
+                    { if (it.visibleTextCount > 0) 1 else 0 },
+                    { it.onScreenTextCount },
                     { it.visibleTextCount },
                     { it.nodeCount },
                     { if (it.isActiveOrFocused) 1 else 0 },
@@ -136,8 +159,8 @@ object VoiceChatPrepare {
 
     /**
      * 校验目标应用是否已真正拉起到前台并完成首帧渲染。
-     * 明确排除桌面 (`com.android.launcher3`)、后台非活跃窗口与节点数极少的启动闪屏壳，
-     * 避免在微信尚未进入前台时提前返回并在后续误按 BACK 或直接报 `not_target_app`。
+     * 明确排除桌面 (`com.android.launcher3`)、后台非活跃窗口与节点数极少的启动闪屏壳；
+     * 同时兼容 Android 16 双层重叠导致 `visibleTextCount==0` 但真实节点树完整（`nodeCount>=10 && onScreenTextCount>=2`）的场景。
      */
     fun isWechatLaunchReady(
         state: LaunchWindowState?,
@@ -148,7 +171,8 @@ object VoiceChatPrepare {
         return state.isTargetChatReady ||
             state.isOnWechatHome ||
             state.hasInteractiveUi ||
-            state.visibleTextCount >= MIN_RENDERED_TEXT_NODES
+            state.visibleTextCount >= MIN_RENDERED_TEXT_NODES ||
+            (state.nodeCount >= MIN_OCCLUDED_NODE_COUNT && state.onScreenTextCount >= MIN_OCCLUDED_TEXT_NODES)
     }
 
     /** 仅当目标应用已渲染在前台、且既不在目标会话也不在首页时，才允许按 BACK 返回上一级。 */
@@ -310,10 +334,11 @@ object VoiceChatPrepare {
     /**
      * 在底部输入栏定位「按住 说话」按钮。
      * 严格约束：
-     * 1. 位于最底部输入栏带（`top >= 85% 屏高` 且高度 `<= 14% 屏高`）；
+     * 1. 位于屏幕内且在最底部输入栏带（`top >= 85% 屏高` 且高度 `<= 14% 屏高`）；
      * 2. 节点本身严格可点击（`node.clickable == true`，不以控件类名替代真实可点击属性）；
      * 3. 宽度不小于屏宽 25%（排除小芯片/窄消息气泡）；
-     * 4. 优先精确匹配、更靠底部（`centerY` 最大）、面积更大。
+     * 4. 优先匹配 `visible == true`，若双层重叠遮挡导致无可见候选则回退匹配屏内合法 bounds 节点；
+     * 5. 优先精确匹配、更靠底部（`centerY` 最大）、面积更大。
      */
     fun findVoiceHoldNode(
         nodes: List<ComposerNode>,
@@ -321,22 +346,26 @@ object VoiceChatPrepare {
         screenWidth: Int = 0,
     ): ComposerNode? {
         val minWidth = if (screenWidth > 0) (screenWidth * 0.25).toInt() else 0
-        val exact = mutableListOf<ComposerNode>()
-        val relaxed = mutableListOf<ComposerNode>()
-        for (node in nodes) {
-            if (!node.visible || node.editable || node.bounds.isEmpty) continue
-            if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-            if (!node.isActionableComposerControl) continue
-            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
-            if (node.bounds.width < minWidth) continue
-            val labels = listOf(node.text, node.contentDescription)
-            when {
-                labels.any(::isExactHoldLabel) -> exact.add(node)
-                labels.any(::isVoiceHoldLabel) -> relaxed.add(node)
+        fun search(requireVisible: Boolean): ComposerNode? {
+            val exact = mutableListOf<ComposerNode>()
+            val relaxed = mutableListOf<ComposerNode>()
+            for (node in nodes) {
+                if (requireVisible && !node.visible) continue
+                if (node.editable || !node.bounds.isOnScreen(screenWidth, screenHeight)) continue
+                if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
+                if (!node.isActionableComposerControl) continue
+                if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+                if (node.bounds.width < minWidth) continue
+                val labels = listOf(node.text, node.contentDescription)
+                when {
+                    labels.any(::isExactHoldLabel) -> exact.add(node)
+                    labels.any(::isVoiceHoldLabel) -> relaxed.add(node)
+                }
             }
+            val pool = exact.ifEmpty { relaxed }
+            return pool.maxWithOrNull(compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area }))
         }
-        val pool = exact.ifEmpty { relaxed }
-        return pool.maxWithOrNull(compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area }))
+        return search(requireVisible = true) ?: search(requireVisible = false)
     }
 
     private fun findBottomLeftSwitchNode(
@@ -347,20 +376,24 @@ object VoiceChatPrepare {
     ): ComposerNode? {
         val maxCenterX = if (screenWidth > 0) (screenWidth * 0.35).toInt() else Int.MAX_VALUE
         val maxWidth = if (screenWidth > 0) (screenWidth * 0.30).toInt() else Int.MAX_VALUE
-        val matches = mutableListOf<ComposerNode>()
-        for (node in nodes) {
-            if (!node.visible || node.editable || node.bounds.isEmpty) continue
-            if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
-            if (!node.isActionableComposerControl) continue
-            if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
-            if (node.bounds.centerX > maxCenterX || node.bounds.width > maxWidth) continue
-            if (matcher(node.contentDescription) || matcher(node.text)) {
-                matches.add(node)
+        fun search(requireVisible: Boolean): ComposerNode? {
+            val matches = mutableListOf<ComposerNode>()
+            for (node in nodes) {
+                if (requireVisible && !node.visible) continue
+                if (node.editable || !node.bounds.isOnScreen(screenWidth, screenHeight)) continue
+                if (node.packageName != null && node.packageName != WECHAT_PACKAGE) continue
+                if (!node.isActionableComposerControl) continue
+                if (!isInStrictBottomComposerBand(node.bounds, screenHeight)) continue
+                if (node.bounds.centerX > maxCenterX || node.bounds.width > maxWidth) continue
+                if (matcher(node.contentDescription) || matcher(node.text)) {
+                    matches.add(node)
+                }
             }
+            return matches.maxWithOrNull(
+                compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area })
+            )
         }
-        return matches.maxWithOrNull(
-            compareBy<ComposerNode>({ it.bounds.centerY }, { it.bounds.area })
-        )
+        return search(requireVisible = true) ?: search(requireVisible = false)
     }
 
     /** 在底部输入栏左下角定位「切换到按住说话」图标（严格排除消息气泡与「切换到键盘」）。 */
