@@ -475,7 +475,7 @@ object VoiceChatPrepare {
             )
         }
         val cleanHeaders = snapshot.headerTexts.map(::normalizeUiText)
-            .filter { it.isNotEmpty() && !isFixedNavigationLabel(it) }
+            .filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
         val cleanTopBar = snapshot.topBarTexts.map(::normalizeUiText).filter { it.isNotEmpty() }
 
         if (hasGroupMarker(cleanHeaders, cleanChat) || hasGroupMarker(cleanTopBar, cleanChat)) {
@@ -493,7 +493,7 @@ object VoiceChatPrepare {
         if (cleanTopBar.any { normalizeUiText(it) == cleanChat }) {
             return
         }
-        val nonNavTopBar = cleanTopBar.filter { !isFixedNavigationLabel(it) && it != cleanChat }
+        val nonNavTopBar = cleanTopBar.filter { !isNavigationOrUnreadBadge(it) && it != cleanChat }
         if (dmAvatarsMatchChat(cleanHeaders + nonNavTopBar, snapshot.leftAvatarOwners, cleanChat)) {
             return
         }
