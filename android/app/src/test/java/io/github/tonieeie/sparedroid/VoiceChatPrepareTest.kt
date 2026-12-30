@@ -1142,4 +1142,154 @@ class VoiceChatPrepareTest {
         assertEquals(31, receipt.windowId)
         assertEquals(1_798_635_000.5, receipt.preparedAtSec, 0.001)
     }
+
+    private fun snapshotFromEvidence(
+        evidence: VoiceChatPrepare.SnapshotEvidence,
+        windowId: Int = 42,
+        nodes: List<VoiceChatPrepare.ComposerNode> = emptyList(),
+    ) = snapshot(
+        windowId = windowId,
+        headers = evidence.headerTexts,
+        topBar = evidence.topBarTexts,
+        leftAvatars = evidence.leftAvatarOwners,
+        nodes = nodes,
+    )
+
+    @Test
+    fun selectSnapshotEvidenceFallsBackToOccludedTitleWhenVisibleTopIsOnlyNavAndBadge() {
+        val selected = VoiceChatPrepare.selectSnapshotEvidence(
+            visibleHeaders = listOf("返回", "38"),
+            occludedHeaders = listOf("0xFehling", "返回"),
+            visibleTopBarTexts = listOf("返回", "38"),
+            occludedTopBarTexts = listOf("0xFehling", "更多信息"),
+            visibleAvatars = emptyList(),
+            occludedAvatars = listOf("0xFehling"),
+        )
+        assertEquals(listOf("0xFehling"), selected.headerTexts)
+        assertTrue(selected.topBarTexts.containsAll(listOf("返回", "38", "0xFehling", "更多信息")))
+
+        val hold = holdNode()
+        val snap = snapshotFromEvidence(selected, nodes = listOf(hold))
+        VoiceChatPrepare.verifyPrivateChatWindow(snap, expectedChat = "0xFehling", expectedWindowId = 42)
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { _, _ -> 42 },
+            readWindow = { snap },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_640_000_000L },
+        )
+        assertEquals("0xFehling", receipt.verifiedTitle)
+    }
+
+    @Test
+    fun selectSnapshotEvidenceRejectsVisibleConflictingTitleEvenIfOccludedTargetRemains() {
+        val selected = VoiceChatPrepare.selectSnapshotEvidence(
+            visibleHeaders = listOf("Alice"),
+            occludedHeaders = listOf("0xFehling"),
+            visibleTopBarTexts = listOf("Alice", "返回"),
+            occludedTopBarTexts = listOf("0xFehling"),
+            visibleAvatars = listOf("Alice"),
+            occludedAvatars = listOf("0xFehling"),
+        )
+        assertEquals(listOf("Alice"), selected.headerTexts)
+        assertFalse(selected.headerTexts.contains("0xFehling"))
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshotFromEvidence(selected),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun selectSnapshotEvidenceKeepsOccludedGroupMarkersAndVerifyHardRejects() {
+        for (marker in listOf("(29)", "群成员")) {
+            val selected = VoiceChatPrepare.selectSnapshotEvidence(
+                visibleHeaders = listOf("0xFehling"),
+                occludedHeaders = emptyList(),
+                visibleTopBarTexts = listOf("返回", "0xFehling"),
+                occludedTopBarTexts = listOf(marker),
+                visibleAvatars = emptyList(),
+                occludedAvatars = emptyList(),
+            )
+            assertTrue("occluded group marker must stay in topBarTexts: $marker", selected.topBarTexts.contains(marker))
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyPrivateChatWindow(
+                    snapshotFromEvidence(selected),
+                    expectedChat = "0xFehling",
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("voice_group_forbidden", err.code)
+        }
+    }
+
+    @Test
+    fun computeHeaderBottomKeepsDefaultFloorAndCapsBeforeMessageArea() {
+        assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, null))
+        assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, 190))
+        assertEquals(320, VoiceChatPrepare.computeHeaderBottom(2670, 320))
+        assertEquals(373, VoiceChatPrepare.computeHeaderBottom(2670, 600))
+        assertEquals((2670 * 0.14).toInt(), VoiceChatPrepare.computeHeaderBottom(2670, 600))
+    }
+
+    @Test
+    fun existingVoiceSafetyRedLinesRemainIntactAfterSnapshotSelection() {
+        val parenthesized = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("Alice(工作)"), topBar = listOf("Alice(工作)")),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", parenthesized.code)
+
+        val splitGroup = VoiceChatPrepare.selectSnapshotEvidence(
+            visibleHeaders = listOf("Alice"),
+            occludedHeaders = emptyList(),
+            visibleTopBarTexts = listOf("Alice"),
+            occludedTopBarTexts = listOf("(29)"),
+            visibleAvatars = emptyList(),
+            occludedAvatars = emptyList(),
+        )
+        val splitErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshotFromEvidence(splitGroup),
+                expectedChat = "Alice",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("voice_group_forbidden", splitErr.code)
+
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("Back", "Chat info"), leftAvatars = listOf("Alice")),
+            expectedChat = "Alice",
+            expectedWindowId = 42,
+        )
+        assertTrue(titleNameMatches("Alice", "Alice"))
+
+        var inVoiceMode = true
+        val editable = VoiceChatPrepare.ensureTextInputMode(
+            findEditableNow = { if (inVoiceMode) null else "KEYBOARD_EDIT" },
+            readComposerState = { Triple(listOf(switchToKeyboardNode(index = 3), holdNode(index = 4)), screenW, screenH) },
+            clickNode = {
+                inVoiceMode = false
+                true
+            },
+            waitForEditable = { _, probe -> probe() },
+        )
+        assertEquals("KEYBOARD_EDIT", editable)
+
+        assertTrue(
+            VoiceChatPrepare.shouldReturnHome(
+                "prepare_voice_chat",
+                touchedUi = false,
+                succeeded = false,
+                explicitReturnHome = false,
+            ),
+        )
+    }
 }

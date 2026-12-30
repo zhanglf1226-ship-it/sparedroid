@@ -230,6 +230,60 @@ object VoiceChatPrepare {
         val screenHeight: Int,
     )
 
+    /** 单次无障碍遍历后，按可见/遮挡分桶选出的零歧义快照证据。 */
+    data class SnapshotEvidence(
+        val headerTexts: List<String>,
+        val topBarTexts: List<String>,
+        val leftAvatarOwners: List<String>,
+    )
+
+    /**
+     * 顶栏标题带下沿。默认 `0.11 * 屏高`（Seeker `2670` 约 `293px`），完整覆盖实测微信顶栏；
+     * 「更多信息」图标更高时抬到其 bottom，但绝不低于默认值，也绝不超过 `0.14 * 屏高`，避免吸入消息区。
+     */
+    fun computeHeaderBottom(screenHeight: Int, moreInfoBottom: Int?): Int {
+        val defaultBottom = (screenHeight * 0.11).toInt()
+        val maxBottom = (screenHeight * 0.14).toInt()
+        if (moreInfoBottom != null && moreInfoBottom > 0) {
+            return maxOf(defaultBottom, moreInfoBottom).coerceAtMost(maxBottom)
+        }
+        return defaultBottom
+    }
+
+    /**
+     * 组装语音定窗证据。
+     * - `topBarTexts` 永远合并可见与被遮挡顶栏，群人数 `(N)` / 群特征词不得因可见层短路而丢失；
+     * - `headerTexts` 只要可见层有实质标题就只用可见层，阻断被遮挡旧标题绕过可见冲突；
+     * - 仅当可见实质标题为空时，才回退被遮挡标题；
+     * - 头像优先可见层，可见层为空才回退被遮挡层。
+     */
+    fun selectSnapshotEvidence(
+        visibleHeaders: List<String>,
+        occludedHeaders: List<String>,
+        visibleTopBarTexts: List<String>,
+        occludedTopBarTexts: List<String>,
+        visibleAvatars: List<String>,
+        occludedAvatars: List<String>,
+    ): SnapshotEvidence {
+        val visSubstantive = visibleHeaders.filterNot { isNavigationOrUnreadBadge(it) }
+        val headerTexts = if (visSubstantive.isNotEmpty()) {
+            visSubstantive.distinct()
+        } else {
+            occludedHeaders.filterNot { isNavigationOrUnreadBadge(it) }.distinct()
+        }
+        val topBarTexts = (visibleTopBarTexts + occludedTopBarTexts).distinct()
+        val leftAvatarOwners = if (visibleAvatars.isNotEmpty()) {
+            visibleAvatars.distinct()
+        } else {
+            occludedAvatars.distinct()
+        }
+        return SnapshotEvidence(
+            headerTexts = headerTexts,
+            topBarTexts = topBarTexts,
+            leftAvatarOwners = leftAvatarOwners,
+        )
+    }
+
     data class PreparedVoiceReceipt(
         val verifiedTitle: String,
         val packageName: String,

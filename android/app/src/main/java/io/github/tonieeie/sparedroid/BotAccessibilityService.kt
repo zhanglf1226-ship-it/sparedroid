@@ -401,6 +401,33 @@ class BotAccessibilityService : AccessibilityService() {
             append("|top_y_min=${titleEval.topYMin}|top_y_max=${titleEval.topYMax}")
             append("|avatar_cnt=${titleEval.avatarCount}|avatar_bad=${if (titleEval.avatarBad) 1 else 0}")
             if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
+            append('|')
+            append(snapshotVerifyDiag(targetRoot, cleanChat))
+        }
+    }
+
+    /**
+     * 对同一 targetRoot 复跑 snapshot + verify，只输出整数与固定错误码，绝不写入聊天名或界面原文。
+     */
+    private fun snapshotVerifyDiag(targetRoot: AccessibilityNodeInfo?, cleanChat: String): String {
+        if (targetRoot == null) {
+            return "snap_hdr_bottom=-1|snap_hdr_cnt=0|snap_top_cnt=0|snap_av=0|snap_verify_ok=0|snap_err=null_snapshot"
+        }
+        return runCatching {
+            val headerBottom = voiceSnapshotHeaderBottom(targetRoot)
+            val snap = snapshotVoiceWindow(targetRoot).first
+            val hdrCnt = snap.headerTexts.size
+            val topCnt = snap.topBarTexts.size
+            val avCnt = snap.leftAvatarOwners.size
+            try {
+                VoiceChatPrepare.verifyPrivateChatWindow(snap, expectedChat = cleanChat)
+                "snap_hdr_bottom=$headerBottom|snap_hdr_cnt=$hdrCnt|snap_top_cnt=$topCnt|snap_av=$avCnt|snap_verify_ok=1|snap_err=none"
+            } catch (e: CmdError) {
+                "snap_hdr_bottom=$headerBottom|snap_hdr_cnt=$hdrCnt|snap_top_cnt=$topCnt|snap_av=$avCnt|snap_verify_ok=0|snap_err=${e.code}"
+            }
+        }.getOrElse { t ->
+            val code = if (t is CmdError) t.code else "exception_${t.javaClass.simpleName}"
+            "snap_hdr_bottom=-1|snap_hdr_cnt=0|snap_top_cnt=0|snap_av=0|snap_verify_ok=0|snap_err=$code"
         }
     }
 
@@ -2386,64 +2413,102 @@ class BotAccessibilityService : AccessibilityService() {
     private fun isChatComposerReady(root: AccessibilityNodeInfo): Boolean =
         findEditable(root) != null || findVoiceHoldButton(root) != null
 
+    private fun isChatInfoControlLabel(raw: String?): Boolean {
+        val text = normalizeUiText(raw)
+        return text == "更多信息" || text == "Chat info" || text == "Chat Info"
+    }
+
+    /** 仅在顶栏带 `r.top < 0.15 * H` 内定位「更多信息」/ Chat info，供 headerBottom 计算。 */
+    private fun locateMoreInfoBottom(root: AccessibilityNodeInfo, topBarLimit: Int): Int? {
+        val r = Rect()
+        var found: Int? = null
+        TreeDumper.walk(root) { n ->
+            if (found != null || n.isEditable) return@walk
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r) || r.top >= topBarLimit) return@walk
+            if (r.bottom <= 0) return@walk
+            if (isChatInfoControlLabel(n.text?.toString()) || isChatInfoControlLabel(n.contentDescription?.toString())) {
+                found = r.bottom
+            }
+        }
+        return found
+    }
+
+    private fun voiceSnapshotHeaderBottom(root: AccessibilityNodeInfo): Int {
+        val screenHeight = resources.displayMetrics.heightPixels
+        val topBarLimit = (screenHeight * 0.15).toInt()
+        return VoiceChatPrepare.computeHeaderBottom(screenHeight, locateMoreInfoBottom(root, topBarLimit))
+    }
+
     private fun snapshotVoiceWindow(
         root: AccessibilityNodeInfo,
     ): Pair<VoiceChatPrepare.WindowSnapshot, List<AccessibilityNodeInfo>> {
         val m = resources.displayMetrics
-        val limit = m.heightPixels * 0.15
+        val topBarLimit = (m.heightPixels * 0.15).toInt()
         val halfWidth = m.widthPixels / 2
+        val headerBottom = VoiceChatPrepare.computeHeaderBottom(
+            m.heightPixels,
+            locateMoreInfoBottom(root, topBarLimit),
+        )
         val r = Rect()
 
-        // 群安全红线：topBarTexts 收集屏内全部顶栏节点，确保任何被遮挡的群人数/群特征节点均无法漏检。
-        val topBarTexts = mutableListOf<String>()
-        var headerBottom = (m.heightPixels * 0.11).toInt()
+        val visibleHeaders = mutableListOf<String>()
+        val occludedHeaders = mutableListOf<String>()
+        val visibleTopBarTexts = mutableListOf<String>()
+        val occludedTopBarTexts = mutableListOf<String>()
+        val visibleAvatars = mutableListOf<String>()
+        val occludedAvatars = mutableListOf<String>()
+
+        // 单次遍历：顶栏文本与消息区左侧头像分开采集。
+        // 绝不能在此处用 r.top >= topBarLimit 早退，否则消息区来信头像会被全部丢掉。
         TreeDumper.walk(root) { n ->
             if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
-            if (!isOnScreenBounds(r) || r.top >= limit) return@walk
-            val txt = normalizeUiText(n.text?.toString())
-            if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-            val descText = normalizeUiText(n.contentDescription?.toString())
-            if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
-            if ((descText == "更多信息" || descText == "Chat info") && r.bottom > 0) {
-                headerBottom = r.bottom
-            }
-        }
+            if (!isOnScreenBounds(r)) return@walk
+            val visible = n.isVisibleToUser
 
-        fun collectHeaderAndAvatars(requireVisible: Boolean): Pair<List<String>, List<String>> {
-            val headers = mutableListOf<String>()
-            val avatars = mutableListOf<String>()
-            TreeDumper.walk(root) { n ->
-                if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
-                n.getBoundsInScreen(r)
-                if (!isOnScreenBounds(r)) return@walk
-                if (r.centerY() < headerBottom) {
-                    listOf(n.text?.toString(), n.contentDescription?.toString()).forEach { raw ->
-                        val text = normalizeUiText(raw)
-                        if (text.isNotEmpty() && !isNavigationOrUnreadBadge(text)) headers.add(text)
+            if (r.top < topBarLimit) {
+                val topTarget = if (visible) visibleTopBarTexts else occludedTopBarTexts
+                val headerTarget = if (visible) visibleHeaders else occludedHeaders
+                val txt = normalizeUiText(n.text?.toString())
+                val descText = normalizeUiText(n.contentDescription?.toString())
+                if (txt.isNotEmpty()) {
+                    topTarget.add(txt)
+                    if (r.centerY() < headerBottom && !isNavigationOrUnreadBadge(txt)) {
+                        headerTarget.add(txt)
                     }
                 }
-                if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
-                    extractAvatarOwner(n.contentDescription?.toString())?.let { avatars.add(it) }
+                if (descText.isNotEmpty() && descText != txt) {
+                    topTarget.add(descText)
+                    if (r.centerY() < headerBottom && !isNavigationOrUnreadBadge(descText)) {
+                        headerTarget.add(descText)
+                    }
                 }
             }
-            return headers to avatars
+
+            if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
+                extractAvatarOwner(n.contentDescription?.toString())?.let { owner ->
+                    if (visible) visibleAvatars.add(owner) else occludedAvatars.add(owner)
+                }
+            }
         }
 
-        val (visHeaders, visAvatars) = collectHeaderAndAvatars(requireVisible = true)
-        val (headerTexts, leftAvatarOwners) = if (visHeaders.isNotEmpty() || visAvatars.isNotEmpty()) {
-            visHeaders to visAvatars
-        } else {
-            collectHeaderAndAvatars(requireVisible = false)
-        }
+        val selected = VoiceChatPrepare.selectSnapshotEvidence(
+            visibleHeaders = visibleHeaders,
+            occludedHeaders = occludedHeaders,
+            visibleTopBarTexts = visibleTopBarTexts,
+            occludedTopBarTexts = occludedTopBarTexts,
+            visibleAvatars = visibleAvatars,
+            occludedAvatars = occludedAvatars,
+        )
 
         val (composerNodes, rawNodes) = collectComposerNodes(root)
         val snapshot = VoiceChatPrepare.WindowSnapshot(
             windowId = root.windowId,
             packageName = root.packageName?.toString(),
-            headerTexts = headerTexts,
-            topBarTexts = topBarTexts,
-            leftAvatarOwners = leftAvatarOwners,
+            headerTexts = selected.headerTexts,
+            topBarTexts = selected.topBarTexts,
+            leftAvatarOwners = selected.leftAvatarOwners,
             composerNodes = composerNodes,
             screenWidth = m.widthPixels,
             screenHeight = m.heightPixels,
