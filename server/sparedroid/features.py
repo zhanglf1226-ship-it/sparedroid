@@ -32,6 +32,16 @@ STEP_FEATURE = {
     "home": "control", "long_press": "control", "swipe": "control", "notify_action": "control",
 }
 
+COMMAND_FEATURE = {
+    "send_text": "reply",
+    "prepare_voice_chat": "reply",
+    "reply_quote": "quote",
+    "quick_reply": "quick_reply",
+    "snapshot": "read",
+    "dump": "read",
+    "capture_media": "media_context",
+}
+
 
 class FeatureDisabled(Exception):
     """Raised when code asks for something the configuration turned off."""
@@ -61,3 +71,12 @@ def parse(raw: str) -> frozenset[str]:
 
 def for_file(filename: str) -> str:
     return "images" if Path(filename).suffix.lower() in IMAGE_SUFFIXES else "files"
+
+
+def for_command(cmd_type: str, args: dict | None = None) -> str | None:
+    """Return the feature key required by a phone command type (mirrors Features.kt)."""
+    if cmd_type == "share_file":
+        return for_file(str((args or {}).get("filename") or ""))
+    if cmd_type == "send_media":
+        return "images" if (args or {}).get("kind") == "image" else "files"
+    return COMMAND_FEATURE.get(cmd_type)

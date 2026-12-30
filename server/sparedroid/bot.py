@@ -30,7 +30,7 @@ from typing import Callable
 
 from .api import Message, Notification, Reply, Screen
 from .config import Config
-from .features import STEP_FEATURE, FeatureDisabled, for_file
+from .features import STEP_FEATURE, FeatureDisabled, for_command, for_file
 from .store import Store
 from .text import find_trigger_message, norm, split_notification, strip_leading_mentions
 
@@ -374,9 +374,50 @@ class Bot:
 
     # --------------------------------------------------------- server -> phone
 
+    def _validate_prepare_voice_chat_dispatch(self, cmd: dict) -> tuple[str, str] | None:
+        args = cmd.get("args") or {}
+        if not isinstance(args, dict):
+            return ("chat_not_allowed", "prepare_voice_chat requires an object payload")
+        if bool(args.get("is_group", False)):
+            return ("voice_group_forbidden", "prepare_voice_chat does not allow group chats")
+        chat = str(args.get("chat") or "").strip()
+        if not chat:
+            return ("chat_not_allowed", "prepare_voice_chat requires a non-empty chat")
+        if chat in self.cfg.ignore_chats:
+            return ("chat_not_allowed", f"{chat!r} is in SPAREDROID_IGNORE_CHATS")
+        app = str(args.get("app") or WECHAT).strip() or WECHAT
+        if app != WECHAT or app not in self.cfg.apps:
+            return ("not_allowed_app", f"{app} is not allowed for prepare_voice_chat")
+        required = for_command("prepare_voice_chat", args)
+        if required and required not in self.cfg.features:
+            return ("feature_disabled", f"feature '{required}' is off (SPAREDROID_FEATURES)")
+        return None
+
     def commands(self) -> list[dict]:
         with self.lock:
-            return self.store.take_pending()
+            pending = self.store.take_pending()
+            dispatched: list[dict] = []
+            for cmd in pending:
+                if cmd.get("type") == "prepare_voice_chat":
+                    rejection = self._validate_prepare_voice_chat_dispatch(cmd)
+                    if rejection is not None:
+                        err_code, err_msg = rejection
+                        log.warning("rejected prepare_voice_chat %s before dispatch: %s (%s)",
+                                    cmd["id"], err_code, err_msg)
+                        self.store.finish(
+                            cmd["id"],
+                            False,
+                            {
+                                "command_id": cmd["id"],
+                                "type": "prepare_voice_chat",
+                                "ok": False,
+                                "error": err_code,
+                                "message": err_msg,
+                            },
+                        )
+                        continue
+                dispatched.append(cmd)
+            return dispatched
 
     def reply(self, msg: Message | str, text: str, *, quote: bool = False,
               mention_sender: bool | None = None, ttl_s: int = REPLY_TTL_S, purpose: str = "reply") -> str:
@@ -461,6 +502,59 @@ class Bot:
                                                     **self._labels(), **self._quick()},
                                       ttl_s=ttl_s,
                                       context={"purpose": "send"})["id"]
+
+    def prepare_voice_chat(
+        self,
+        chat: str,
+        *,
+        app: str = WECHAT,
+        is_group: bool = False,
+        allow_search: bool = True,
+        return_home: bool = False,
+        ttl_s: int = 30,
+    ) -> str:
+        """Open a verified private WeChat chat in voice-hold mode and return its receipt."""
+        required = for_command("prepare_voice_chat")
+        if required:
+            self._need(required)
+        target_chat = (chat or "").strip()
+        if not target_chat:
+            raise ValueError("prepare_voice_chat requires a non-empty chat")
+        if is_group:
+            raise ValueError("prepare_voice_chat does not allow group chats")
+        if not self.cfg.works_in(target_chat):
+            raise ValueError(f"{target_chat!r} is not allowed by SPAREDROID_CHATS")
+        target_app = (app or WECHAT).strip() or WECHAT
+        if target_app != WECHAT:
+            raise ValueError(f"prepare_voice_chat only supports {WECHAT}: {target_app}")
+        if target_app not in self.cfg.apps:
+            raise ValueError(f"{target_app} is not in SPAREDROID_APPS")
+        eff_ttl = max(15, min(120, int(ttl_s)))
+        with self.lock:
+            return self.store.enqueue(
+                "prepare_voice_chat",
+                {
+                    "chat": target_chat,
+                    "app": target_app,
+                    "is_group": False,
+                    "allow_search": bool(allow_search),
+                    "return_home": bool(return_home),
+                },
+                ttl_s=eff_ttl,
+                context={"purpose": "prepare_voice_chat", "chat": target_chat},
+            )["id"]
+
+    def go_home(self, *, chat: str = "", ttl_s: int = 30) -> str:
+        """Queue a ``home`` command to leave the active chat and resume notification listening."""
+        eff_ttl = max(15, min(120, int(ttl_s)))
+        target_chat = (chat or "").strip()
+        with self.lock:
+            return self.store.enqueue(
+                "home",
+                {},
+                ttl_s=eff_ttl,
+                context={"purpose": "release_voice_chat" if target_chat else "home", "chat": target_chat},
+            )["id"]
 
     def send_file(self, chat: str, path: Path | str, *, caption: str = "", filename: str = "",
                   ttl_s: int = FILE_TTL_S) -> str:
@@ -598,6 +692,9 @@ class Bot:
             if cmd["type"] == "snapshot":
                 self.alert(f"**SpareDroid**: could not read 「{cmd['args'].get('chat')}」 after "
                            f"{cmd['context'].get('sender', 'someone')} mentioned the bot ({why}).")
+            return
+        if cmd["type"] == "prepare_voice_chat":
+            self.alert(f"**SpareDroid**: could not prepare voice chat 「{cmd['args'].get('chat')}」 ({why}).")
             return
         what = {"share_file": "a file", "send_media": "an attachment", "reply_quote": "a reply",
                 "send_text": "a message", "quick_reply": "an auto-reply"}.get(cmd["type"], cmd["type"])

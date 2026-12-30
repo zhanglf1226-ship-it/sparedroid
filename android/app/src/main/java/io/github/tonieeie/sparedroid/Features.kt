@@ -27,7 +27,7 @@ object Features {
 
     /** 指令 / 步骤需要哪个功能。 */
     fun forCommand(type: String, args: org.json.JSONObject): String? = when (type) {
-        "send_text" -> "reply"
+        "send_text", "prepare_voice_chat" -> "reply"
         "reply_quote" -> "quote"
         "quick_reply" -> "quick_reply"
         "share_file" -> if (FileShareProvider.mimeOf(args.optString("filename")).startsWith("image/")) "images" else "files"

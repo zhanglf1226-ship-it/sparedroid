@@ -186,6 +186,14 @@ object CommandRunner {
             } else null
             val allowSearch = args.optBoolean("allow_search", false)
 
+            if (type == "prepare_voice_chat") {
+                VoiceChatPrepare.validateCommandArgs(
+                    chat = args.optString("chat"),
+                    app = args.optString("app"),
+                    isGroup = expectedGroup == true,
+                )
+            }
+
             // 通知快捷回复：用通知上的「回复」按钮直接发，不开屏、不开应用、不需要无障碍。
             // 服务器默认先试它（prefer_quick），通知上没有回复按钮再退回界面操作。
             if (type == "quick_reply" || (type == "send_text" && args.optBoolean("prefer_quick") && "quick_reply" in cfg.features)) {
@@ -205,7 +213,7 @@ object CommandRunner {
             if (svc == null) throw CmdError("a11y_off", "无障碍服务没开，无法操作手机界面")
 
             // 要动界面的指令：先确保屏幕亮着（黑屏时读得到界面、但填不了字）
-            if (type in setOf("send_text", "reply_quote", "share_file", "send_media", "snapshot", "capture_media", "run") && "wake_screen" in cfg.features) {
+            if (type in setOf("send_text", "reply_quote", "share_file", "send_media", "snapshot", "capture_media", "prepare_voice_chat", "run") && "wake_screen" in cfg.features) {
                 result.put("woke_screen", svc.wakeScreen())
             }
 
@@ -428,6 +436,26 @@ object CommandRunner {
                     result.put("chat", chat)
                     result.put("media_items", merged)
                 }
+                "prepare_voice_chat" -> {
+                    val chat = args.optString("chat").trim()
+                    val app = args.optString("app").trim().ifEmpty { PrivateShare.WECHAT }
+                    VoiceChatPrepare.validateCommandArgs(
+                        chat = chat,
+                        app = app,
+                        isGroup = expectedGroup == true,
+                    )
+                    touchedUi = true
+                    val receipt = svc.prepareVoiceChat(
+                        chat = chat,
+                        app = app,
+                        allowSearch = args.optBoolean("allow_search", true),
+                    )
+                    val keys = receipt.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        result.put(k, receipt.get(k))
+                    }
+                }
                 "dump" -> result.put("dump", svc.dumpTree())
                 "home" -> svc.goHome()
                 // 多步操作：按顺序做完一串通用动作（见 step），任何一步失败就停。
@@ -464,7 +492,17 @@ object CommandRunner {
         } finally {
             // 操作完离开当前会话：停在某个会话里时，那个会话的新消息不会再弹通知，就漏了。
             // 先按返回退到聊天列表停留片刻再切后台，比直接秒回桌面更接近真人操作习惯。
-            if (touchedUi && args.optBoolean("return_home", true)) {
+            // prepare_voice_chat 成功时默认停留在已核验的私聊语音窗（return_home=false），失败则一律退回主屏。
+            val explicitReturnHome: Boolean? = if (args.has("return_home") && !args.isNull("return_home")) {
+                args.getBoolean("return_home")
+            } else null
+            if (VoiceChatPrepare.shouldReturnHome(
+                    commandType = type,
+                    touchedUi = touchedUi,
+                    succeeded = result.optBoolean("ok"),
+                    explicitReturnHome = explicitReturnHome,
+                )
+            ) {
                 runCatching {
                     if (result.optBoolean("ok") && type in setOf("send_text", "reply_quote", "send_media", "snapshot", "capture_media")) {
                         svc?.back()

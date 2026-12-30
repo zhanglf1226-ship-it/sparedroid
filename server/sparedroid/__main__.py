@@ -87,6 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("chat")
     p.add_argument("file")
     p.add_argument("--caption", default="")
+    p = sub.add_parser("prepare-voice-chat")
+    p.add_argument("chat")
+    p.add_argument("--app", default="com.tencent.mm")
+    p.add_argument("--no-search", action="store_true")
+    p.add_argument("--return-home", action="store_true")
+    p.add_argument("--ttl", type=int, default=30)
+    p = sub.add_parser("home")
+    p.add_argument("--chat", default="")
+    p.add_argument("--ttl", type=int, default=30)
     a = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -129,6 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         print("queued", bot.send(a.chat, a.text))
     elif a.cmd == "send-file":
         print("queued", bot.send_file(a.chat, a.file, caption=a.caption))
+    elif a.cmd == "prepare-voice-chat":
+        print("queued", bot.prepare_voice_chat(
+            a.chat,
+            app=a.app,
+            allow_search=not a.no_search,
+            return_home=a.return_home,
+            ttl_s=a.ttl,
+        ))
+    elif a.cmd == "home":
+        print("queued", bot.go_home(chat=a.chat, ttl_s=a.ttl))
     return 0
 
 

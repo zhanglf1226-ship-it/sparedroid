@@ -1,0 +1,353 @@
+package io.github.tonieeie.sparedroid
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class VoiceChatPrepareTest {
+
+    private val screenW = 1080
+    private val screenH = 2670
+
+    private fun holdNode(
+        index: Int = 0,
+        text: String? = "按住 说话",
+        desc: String? = null,
+        left: Int = 180,
+        top: Int = 2420,
+        right: Int = 900,
+        bottom: Int = 2554,
+        pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+    ) = VoiceChatPrepare.ComposerNode(
+        index = index,
+        packageName = pkg,
+        text = text,
+        contentDescription = desc,
+        bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+    )
+
+    private fun switchToVoiceNode(
+        index: Int = 1,
+        desc: String = "切换到按住说话",
+        left: Int = 16,
+        top: Int = 2420,
+        right: Int = 136,
+        bottom: Int = 2554,
+        pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+    ) = VoiceChatPrepare.ComposerNode(
+        index = index,
+        packageName = pkg,
+        text = null,
+        contentDescription = desc,
+        bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+    )
+
+    private fun switchToKeyboardNode(
+        index: Int = 2,
+        desc: String = "切换到键盘",
+        left: Int = 16,
+        top: Int = 2420,
+        right: Int = 136,
+        bottom: Int = 2554,
+    ) = VoiceChatPrepare.ComposerNode(
+        index = index,
+        packageName = VoiceChatPrepare.WECHAT_PACKAGE,
+        text = null,
+        contentDescription = desc,
+        bounds = VoiceChatPrepare.UiBounds(left, top, right, bottom),
+    )
+
+    private fun snapshot(
+        windowId: Int = 42,
+        pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+        headers: List<String> = listOf("0xFehling"),
+        topBar: List<String> = headers + listOf("返回", "更多信息"),
+        leftAvatars: List<String> = emptyList(),
+        nodes: List<VoiceChatPrepare.ComposerNode> = emptyList(),
+    ) = VoiceChatPrepare.WindowSnapshot(
+        windowId = windowId,
+        packageName = pkg,
+        headerTexts = headers,
+        topBarTexts = topBar,
+        leftAvatarOwners = leftAvatars,
+        composerNodes = nodes,
+        screenWidth = screenW,
+        screenHeight = screenH,
+    )
+
+    @Test
+    fun rejectsGroupFlagEmptyChatAndNonWeChatPackage() {
+        val groupErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.validateCommandArgs("0xFehling", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = true)
+        }
+        assertEquals("voice_group_forbidden", groupErr.code)
+
+        val emptyErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.validateCommandArgs("   ", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = false)
+        }
+        assertEquals("chat_not_allowed", emptyErr.code)
+
+        val pkgErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.validateCommandArgs("0xFehling", WEWORK_PACKAGE, isGroup = false)
+        }
+        assertEquals("not_target_app", pkgErr.code)
+    }
+
+    @Test
+    fun rejectsGroupHeaderWithMemberCountSuffix() {
+        for (title in listOf("0xFehling(3)", "0xFehling（12）", "投研群(8)")) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyPrivateChatWindow(
+                    snapshot(headers = listOf(title), topBar = listOf(title, "返回")),
+                    expectedChat = "0xFehling",
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("voice_group_forbidden", err.code)
+        }
+
+        // Split header nodes: chat name + "(3)" in top bar must also hard-reject as group.
+        val splitErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("0xFehling", "(3)"), topBar = listOf("0xFehling", "(3)")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("voice_group_forbidden", splitErr.code)
+    }
+
+    @Test
+    fun rejectsTitleMismatchTruncatedPrefixWrongPackageAndWindowDrift() {
+        val mismatch = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("别的同事")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", mismatch.code)
+
+        // Prefix truncation must NEVER be accepted for voice preparation.
+        val prefixErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("VeryLongPrivateName...")),
+                expectedChat = "VeryLongPrivateNameExtra",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", prefixErr.code)
+
+        val pkgErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(pkg = WEWORK_PACKAGE, headers = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("not_target_app", pkgErr.code)
+
+        val winErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(windowId = 99, headers = listOf("0xFehling")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", winErr.code)
+
+        // Hidden 1:1 header works ONLY when all left incoming avatars belong strictly to target chat.
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("返回", "更多信息"), leftAvatars = listOf("0xFehling", "0xFehling")),
+            expectedChat = "0xFehling",
+            expectedWindowId = 42,
+        )
+        val mixedAvatarErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = emptyList(), topBar = listOf("返回", "更多信息"), leftAvatars = listOf("0xFehling", "同事B")),
+                expectedChat = "0xFehling",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", mixedAvatarErr.code)
+    }
+
+    @Test
+    fun composerReadyAcceptsExistingVoiceModeAndIgnoresMessageBubbles() {
+        val midScreenBubble = holdNode(index = 0, text = "按住 说话", top = 1100, bottom = 1200)
+        assertFalse(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = listOf(midScreenBubble), screenHeight = screenH))
+        assertNull(VoiceChatPrepare.findVoiceHoldNode(listOf(midScreenBubble), screenH))
+
+        val bottomHold = holdNode(index = 1, text = "按住 说话", top = 2420, bottom = 2554)
+        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = false, nodes = listOf(midScreenBubble, bottomHold), screenHeight = screenH))
+        assertEquals(bottomHold, VoiceChatPrepare.findVoiceHoldNode(listOf(midScreenBubble, bottomHold), screenH))
+        assertTrue(VoiceChatPrepare.isChatComposerReady(hasEditable = true, nodes = emptyList(), screenHeight = screenH))
+    }
+
+    @Test
+    fun distinguishesSwitchToVoiceFromSwitchToKeyboard() {
+        assertTrue(VoiceChatPrepare.isSwitchToVoiceLabel("切换到按住说话"))
+        assertTrue(VoiceChatPrepare.isSwitchToVoiceLabel("切换为按住说话"))
+        assertTrue(VoiceChatPrepare.isSwitchToVoiceLabel("Switch to voice"))
+        assertFalse(VoiceChatPrepare.isSwitchToVoiceLabel("切换到键盘"))
+        assertFalse(VoiceChatPrepare.isSwitchToVoiceLabel("切换为键盘"))
+        assertFalse(VoiceChatPrepare.isSwitchToVoiceLabel("Switch to keyboard"))
+        assertFalse(VoiceChatPrepare.isVoiceHoldLabel("切换到按住说话"))
+        assertTrue(VoiceChatPrepare.isVoiceHoldLabel("按住 说话"))
+        assertTrue(VoiceChatPrepare.isVoiceHoldLabel("按住说话"))
+
+        val nodes = listOf(switchToKeyboardNode(index = 0), switchToVoiceNode(index = 1))
+        val found = VoiceChatPrepare.findSwitchToVoiceNode(nodes, screenW, screenH)
+        assertNotNull(found)
+        assertEquals(1, found!!.index)
+        assertNull(VoiceChatPrepare.findSwitchToVoiceNode(listOf(switchToKeyboardNode(index = 0)), screenW, screenH))
+    }
+
+    @Test
+    fun preparesAlreadyVoiceModeWithoutClickingSwitch() {
+        var clicked = 0
+        val hold = holdNode(index = 0, left = 180, top = 2420, right = 900, bottom = 2554)
+        val snap = snapshot(windowId = 42, headers = listOf("0xFehling"), nodes = listOf(switchToKeyboardNode(), hold))
+
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { _, _ -> 42 },
+            readWindow = { snap },
+            clickNode = { clicked++; true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_619_995_120L },
+        )
+
+        assertEquals(0, clicked)
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, receipt.packageName)
+        assertFalse(receipt.isGroup)
+        assertEquals(540, receipt.holdX)
+        assertEquals(2487, receipt.holdY)
+        assertEquals("540,2487", receipt.holdCoords)
+        assertEquals(42, receipt.windowId)
+        assertEquals(1_798_619_995.12, receipt.preparedAtSec, 0.001)
+
+        val map = receipt.toMap()
+        assertEquals(
+            setOf("verified_title", "package", "is_group", "hold_x", "hold_y", "hold_coords", "window_id", "prepared_at"),
+            map.keys,
+        )
+    }
+
+    @Test
+    fun switchesFromTextModeToVoiceHoldAndReturnsExactReceipt() {
+        var inVoiceMode = false
+        var clickedIndex = -1
+        var waitedTimeout = -1L
+        val switchBtn = switchToVoiceNode(index = 5)
+        val holdBtn = holdNode(index = 6, left = 180, top = 2420, right = 900, bottom = 2554)
+
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            openChat = { cleanChat, cleanApp ->
+                assertEquals("0xFehling", cleanChat)
+                assertEquals(VoiceChatPrepare.WECHAT_PACKAGE, cleanApp)
+                77
+            },
+            readWindow = {
+                if (inVoiceMode) {
+                    snapshot(windowId = 77, headers = listOf("0xFehling"), nodes = listOf(switchToKeyboardNode(), holdBtn))
+                } else {
+                    snapshot(windowId = 77, headers = listOf("0xFehling"), nodes = listOf(switchBtn))
+                }
+            },
+            clickNode = { node ->
+                clickedIndex = node.index
+                inVoiceMode = true
+                true
+            },
+            waitForHold = { timeoutMs, probe ->
+                waitedTimeout = timeoutMs
+                probe()
+            },
+            nowMs = { 1_798_620_000_500L },
+        )
+
+        assertEquals(5, clickedIndex)
+        assertEquals(2_000L, waitedTimeout)
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(540, receipt.holdX)
+        assertEquals(2487, receipt.holdY)
+        assertEquals("540,2487", receipt.holdCoords)
+        assertEquals(77, receipt.windowId)
+        assertEquals(1_798_620_000.5, receipt.preparedAtSec, 0.001)
+    }
+
+    @Test
+    fun failsClosedOnMissingSwitchTimeoutOrPostSwitchTitleDrift() {
+        // 1. Neither hold button nor switch button exists -> voice_switch_failed
+        val noSwitchErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = "0xFehling",
+                openChat = { _, _ -> 42 },
+                readWindow = { snapshot(windowId = 42, headers = listOf("0xFehling"), nodes = listOf(switchToKeyboardNode())) },
+                clickNode = { true },
+                waitForHold = { _, _ -> null },
+                nowMs = { 1_798_620_000_000L },
+            )
+        }
+        assertEquals("voice_switch_failed", noSwitchErr.code)
+
+        // 2. Clicked switch button but hold button never appears within 2000ms -> voice_button_not_found
+        val timeoutErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = "0xFehling",
+                openChat = { _, _ -> 42 },
+                readWindow = { snapshot(windowId = 42, headers = listOf("0xFehling"), nodes = listOf(switchToVoiceNode())) },
+                clickNode = { true },
+                waitForHold = { timeoutMs, _ ->
+                    assertEquals(2_000L, timeoutMs)
+                    null
+                },
+                nowMs = { 1_798_620_000_000L },
+            )
+        }
+        assertEquals("voice_button_not_found", timeoutErr.code)
+
+        // 3. Window switches into a group right after clicking switch -> final re-verify rejects with voice_group_forbidden
+        var reads = 0
+        val driftErr = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = "0xFehling",
+                openChat = { _, _ -> 42 },
+                readWindow = {
+                    reads++
+                    when (reads) {
+                        1 -> snapshot(windowId = 42, headers = listOf("0xFehling"), nodes = listOf(switchToVoiceNode()))
+                        2 -> snapshot(windowId = 42, headers = listOf("0xFehling"), nodes = listOf(holdNode()))
+                        else -> snapshot(windowId = 42, headers = listOf("外部群(6)"), nodes = listOf(holdNode()))
+                    }
+                },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_620_000_000L },
+            )
+        }
+        assertEquals("voice_group_forbidden", driftErr.code)
+    }
+
+    @Test
+    fun commandRunnerReturnHomePolicyStaysOnSuccessAndExitsOnFailure() {
+        // prepare_voice_chat succeeded -> default stay open (false)
+        assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = null))
+        assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = false))
+        assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = true, explicitReturnHome = true))
+
+        // prepare_voice_chat failed -> ALWAYS return home even when return_home=false was passed!
+        assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = false, explicitReturnHome = false))
+        assertTrue(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = true, succeeded = false, explicitReturnHome = null))
+
+        // Untouched UI (e.g. rejected before opening chat) -> do not navigate
+        assertFalse(VoiceChatPrepare.shouldReturnHome("prepare_voice_chat", touchedUi = false, succeeded = false, explicitReturnHome = false))
+
+        // Other commands keep existing default=true behavior
+        assertTrue(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = true, explicitReturnHome = null))
+        assertFalse(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = true, explicitReturnHome = false))
+        assertTrue(VoiceChatPrepare.shouldReturnHome("send_text", touchedUi = true, succeeded = false, explicitReturnHome = null))
+    }
+}

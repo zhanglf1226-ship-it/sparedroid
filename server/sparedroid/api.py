@@ -131,6 +131,21 @@ class Actions(Protocol):
     def send(self, chat: str, text: str) -> str:
         """Send text to a chat that recently messaged the bot."""
 
+    def prepare_voice_chat(
+        self,
+        chat: str,
+        *,
+        app: str = "com.tencent.mm",
+        is_group: bool = False,
+        allow_search: bool = True,
+        return_home: bool = False,
+        ttl_s: int = 30,
+    ) -> str:
+        """Open a verified private WeChat chat in voice-hold mode and return its receipt."""
+
+    def go_home(self, *, chat: str = "", ttl_s: int = 30) -> str:
+        """Leave the active chat and return the phone to home."""
+
     def send_file(self, chat: str, path: Path | str, *, caption: str = "", filename: str = "") -> str:
         """Share a file into any chat by name (works days later; uses WeCom's share sheet)."""
 
