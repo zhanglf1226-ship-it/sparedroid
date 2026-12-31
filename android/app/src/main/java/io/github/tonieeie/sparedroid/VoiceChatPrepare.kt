@@ -595,14 +595,115 @@ object VoiceChatPrepare {
             "|top_contains=${flag(topContains)}|top_mc=${flag(topMember)}"
     }
 
+    data class GroupChatInfoSnapshot(
+        val packageName: String,
+        val texts: List<String>,
+        val headerTexts: List<String>,
+    )
+
+    data class GroupChatInfoResult(
+        val ok: Boolean,
+        val errorCode: String?,
+        val hasGroupMarker: Boolean,
+        val hasExactGroupName: Boolean,
+        val memberCount: Int?,
+    )
+
+    private val CHAT_INFO_COUNT = Regex("""(?:聊天信息|Chat Info)\s*[(（](\d+)[)）]""", RegexOption.IGNORE_CASE)
+    private val GROUP_INFO_MARKERS = listOf(
+        "群聊名称", "Group Name", "群公告", "Group Notice", "群二维码", "Group QR Code",
+        "我在群里的昵称", "My Alias in Group", "群管理", "Manage Group", "群聊备注",
+        "查看全部群成员", "View All Group Members",
+    )
+    private val GROUP_NAME_LABELS = setOf("群聊名称", "Group Name")
+    private val COUNTED_TITLE = Regex("""^(.*?)[\s]*[(（](\d+)[)）]""")
+
+    /**
+     * 微信群聊天信息页强核验。私聊信息页没有群特征，必须失败；
+     * 群名必须精确等于目标，截短前缀和其他群名一律拒绝。
+     */
+    fun verifyGroupChatInfoPage(info: GroupChatInfoSnapshot, expectedChat: String): GroupChatInfoResult {
+        if (info.packageName != WECHAT_PACKAGE) {
+            return GroupChatInfoResult(false, "not_target_app", false, false, null)
+        }
+        val cleanExpected = normalizeUiText(expectedChat)
+        val texts = info.texts.map(::normalizeUiText).filter { it.isNotEmpty() }
+        val headers = info.headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() }
+        val all = (headers + texts).distinct()
+
+        var memberCount: Int? = null
+        var sawOneMember = false
+        for (text in all) {
+            val match = CHAT_INFO_COUNT.find(text) ?: continue
+            val count = match.groupValues[1].toIntOrNull() ?: continue
+            if (count >= 2) memberCount = count
+            if (count == 1) sawOneMember = true
+        }
+        val markerHit = all.any { text -> GROUP_INFO_MARKERS.any { marker -> text.contains(marker) } }
+        val hasGroupMarker = (memberCount != null && memberCount >= 2) || markerHit
+        if (sawOneMember || !hasGroupMarker) {
+            return GroupChatInfoResult(false, "not_group_chat", hasGroupMarker, false, memberCount)
+        }
+
+        val labelIndexes = texts.indices.filter { texts[it] in GROUP_NAME_LABELS }
+        val headerHasLabel = headers.any { it in GROUP_NAME_LABELS }
+        if (labelIndexes.isNotEmpty() || headerHasLabel) {
+            // 有群名标签时，只认紧随其后的那一个值；占位词、其他群名都不能再向后扫或全页撞名。
+            val anchored = labelIndexes.isNotEmpty() && labelIndexes.all { index ->
+                texts.getOrNull(index + 1) == cleanExpected
+            }
+            if (!anchored || cleanExpected.isEmpty()) {
+                return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
+            }
+            return GroupChatInfoResult(true, null, true, true, memberCount)
+        }
+        val headerMatched = headers.any { exactGroupHeaderMatches(listOf(it), cleanExpected) }
+        if (!headerMatched || cleanExpected.isEmpty()) {
+            return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
+        }
+        return GroupChatInfoResult(true, null, true, true, memberCount)
+    }
+
+    /** 顶栏已出现带人数的其他群标题时，不再进入聊天信息页。 */
+    fun hasConflictingGroupHeader(
+        headerTexts: List<String>,
+        topBarTexts: List<String>,
+        expectedChat: String,
+    ): Boolean {
+        val cleanExpected = normalizeUiText(expectedChat)
+        return (headerTexts + topBarTexts).map(::normalizeUiText).any { text ->
+            val match = COUNTED_TITLE.find(text) ?: return@any false
+            val count = match.groupValues[2].toIntOrNull() ?: return@any false
+            val stem = normalizeUiText(match.groupValues[1])
+            count >= 2 && stem.isNotEmpty() && stem != cleanExpected && stem != "聊天信息" && !stem.equals("Chat Info", ignoreCase = true)
+        }
+    }
+
+    private val WECHAT_TIME_SEPARATOR = Regex(
+        """^(?:""" +
+            """(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|""" +
+            """\d{1,2}月\d{1,2}日|\d{4}年\d{1,2}月\d{1,2}日)""" +
+            """(?:\s+(?:上午|下午|凌晨|晚上))?(?:\s*\d{1,2}:\d{2})?""" +
+            """|(?:(?:上午|下午|凌晨|晚上)\s*)?\d{1,2}:\d{2}""" +
+            """)$"""
+    )
+
+    private fun isIgnorableReturnedHeader(text: String): Boolean {
+        if (text.isEmpty() || isNavigationOrUnreadBadge(text)) return true
+        return WECHAT_TIME_SEPARATOR.matches(text)
+    }
+
     /**
      * 群聊语音定窗核验。仅当命令显式 `is_group=true` 时调用。
      * 标题带必须精确等于目标群名，并带 N>=2 的人数后缀；不走截短前缀，也不走头像兜底。
+     * [verifiedViaChatInfo] 仅在刚完成聊天信息页核验并返回原窗口后使用。
      */
     fun verifyGroupChatWindow(
         snapshot: WindowSnapshot,
         expectedChat: String,
         expectedWindowId: Int? = null,
+        verifiedViaChatInfo: Boolean = false,
+        verifiedWindowId: Int? = null,
     ) {
         val cleanChat = normalizeUiText(expectedChat)
         if (cleanChat.isEmpty()) {
@@ -614,6 +715,26 @@ object VoiceChatPrepare {
                 "not_target_app",
                 "前台应用不是微信 ($WECHAT_PACKAGE)，当前：${pkg ?: "empty"}"
             )
+        }
+        if (verifiedViaChatInfo) {
+            if (verifiedWindowId == null || snapshot.windowId != verifiedWindowId) {
+                throw CmdError(
+                    "confirm_mismatch",
+                    "聊天信息页核验后窗口编号不一致（期望 ${verifiedWindowId ?: -1}，实际 ${snapshot.windowId}）"
+                )
+            }
+            if (hasConflictingGroupHeader(snapshot.headerTexts, snapshot.topBarTexts, cleanChat)) {
+                throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现其他群标题，已中止")
+            }
+            val conflict = snapshot.headerTexts.map(::normalizeUiText).any { text ->
+                !isIgnorableReturnedHeader(text) &&
+                    text != cleanChat &&
+                    !exactGroupHeaderMatches(listOf(text), cleanChat)
+            }
+            if (conflict) {
+                throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现冲突标题，已中止")
+            }
+            return
         }
         if (expectedWindowId != null && expectedWindowId >= 0 && snapshot.windowId != expectedWindowId) {
             throw CmdError(
@@ -652,9 +773,17 @@ object VoiceChatPrepare {
         expectedChat: String,
         expectedWindowId: Int? = null,
         isGroup: Boolean = false,
+        verifiedViaChatInfo: Boolean = false,
+        verifiedWindowId: Int? = null,
     ) {
         if (isGroup) {
-            verifyGroupChatWindow(snapshot, expectedChat, expectedWindowId)
+            verifyGroupChatWindow(
+                snapshot,
+                expectedChat,
+                expectedWindowId,
+                verifiedViaChatInfo = verifiedViaChatInfo,
+                verifiedWindowId = verifiedWindowId,
+            )
         } else {
             verifyPrivateChatWindow(snapshot, expectedChat, expectedWindowId)
         }
@@ -703,15 +832,26 @@ object VoiceChatPrepare {
         clickNode: (ComposerNode) -> Boolean,
         waitForHold: (timeoutMs: Long, probe: () -> ComposerNode?) -> ComposerNode?,
         nowMs: () -> Long,
+        chatInfoVerified: () -> Boolean = { false },
+        chatInfoWindowId: () -> Int? = { null },
     ): PreparedVoiceReceipt {
         validateCommandArgs(chat = chat, app = app, isGroup = isGroup)
         val cleanChat = chat.trim()
         val cleanApp = app.trim().ifEmpty { WECHAT_PACKAGE }
         val openedWindowId = openChat(cleanChat, cleanApp)
+        val viaChatInfo = isGroup && chatInfoVerified()
+        val lockedWindowId = if (viaChatInfo) chatInfoWindowId() else openedWindowId
 
         val initialSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
-        verifyVoiceChatWindow(initialSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId, isGroup = isGroup)
+        verifyVoiceChatWindow(
+            initialSnap,
+            expectedChat = cleanChat,
+            expectedWindowId = openedWindowId,
+            isGroup = isGroup,
+            verifiedViaChatInfo = viaChatInfo,
+            verifiedWindowId = lockedWindowId,
+        )
 
         val existingHold = findVoiceHoldNode(
             initialSnap.composerNodes,
@@ -747,7 +887,14 @@ object VoiceChatPrepare {
         // 最终二次核验：确认切换期间未串窗，且窗口仍是命令指定的私聊或群聊。
         val finalSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "二次核验时前台已离开微信窗口")
-        verifyVoiceChatWindow(finalSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId, isGroup = isGroup)
+        verifyVoiceChatWindow(
+            finalSnap,
+            expectedChat = cleanChat,
+            expectedWindowId = openedWindowId,
+            isGroup = isGroup,
+            verifiedViaChatInfo = viaChatInfo,
+            verifiedWindowId = lockedWindowId,
+        )
 
         val finalHold = findVoiceHoldNode(
             finalSnap.composerNodes,

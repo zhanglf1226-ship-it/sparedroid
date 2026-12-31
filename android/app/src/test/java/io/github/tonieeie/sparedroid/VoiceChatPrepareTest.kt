@@ -1522,6 +1522,162 @@ class VoiceChatPrepareTest {
         assertFalse(truncated.any { it in '\u4e00'..'\u9fff' })
     }
 
+    private fun chatInfo(
+        texts: List<String>,
+        headers: List<String> = emptyList(),
+        pkg: String = VoiceChatPrepare.WECHAT_PACKAGE,
+    ) = VoiceChatPrepare.GroupChatInfoSnapshot(pkg, texts, headers)
+
+    @Test
+    fun groupChatInfoAcceptsCountedTitleAndExactName() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("聊天信息(6)", "群聊名称", "盈峰AI投研实习")),
+            groupChat,
+        )
+        assertTrue(result.ok)
+        assertEquals(6, result.memberCount)
+        assertTrue(result.hasExactGroupName)
+    }
+
+    @Test
+    fun groupChatInfoAcceptsGroupMarkersWithoutMemberCount() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("群聊名称", "盈峰AI投研实习", "群公告")),
+            groupChat,
+        )
+        assertTrue(result.ok)
+        assertTrue(result.hasGroupMarker)
+    }
+
+    @Test
+    fun groupChatInfoRejectsPrivateChatInfoPage() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("盈峰AI投研实习", "查找聊天记录", "消息免打扰")),
+            groupChat,
+        )
+        assertFalse(result.ok)
+        assertEquals("not_group_chat", result.errorCode)
+    }
+
+    @Test
+    fun groupChatInfoRejectsOtherGroupNameAfterLabel() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("聊天信息(6)", "群聊名称", "另一个群", "盈峰AI投研实习", "群公告")),
+            groupChat,
+        )
+        assertFalse(result.ok)
+        assertEquals("confirm_mismatch", result.errorCode)
+    }
+
+    @Test
+    fun groupChatInfoRejectsTruncatedGroupName() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("聊天信息(6)", "群聊名称", "盈峰AI投研...", "群公告")),
+            groupChat,
+        )
+        assertFalse(result.ok)
+        assertEquals("confirm_mismatch", result.errorCode)
+    }
+
+    @Test
+    fun groupChatWindowAfterChatInfoLocksWindowAndRejectsConflicts() {
+        val hidden = groupSnapshot(headers = listOf("12月31日10:08"))
+        VoiceChatPrepare.verifyGroupChatWindow(
+            hidden,
+            expectedChat = groupChat,
+            verifiedViaChatInfo = true,
+            verifiedWindowId = 42,
+        )
+        val moved = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                snapshot(windowId = 101, headers = listOf("12月31日 10:08"), nodes = listOf(holdNode())),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 100,
+            )
+        }
+        assertEquals("confirm_mismatch", moved.code)
+        val other = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf("其他群(5)")),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", other.code)
+    }
+
+    @Test
+    fun returnedHeaderRejectsElevenCharNonTimestampContact() {
+        val contact = "联系人甲乙丙丁戊己庚辛"
+        assertEquals(11, contact.length)
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf(contact)),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun returnedHeaderAcceptsWechatTimeSeparators() {
+        for (stamp in listOf("10:08", "昨天 22:15", "12月31日 10:08", "2026年12月30日")) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf(stamp)),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+            )
+        }
+    }
+
+    @Test
+    fun groupChatInfoRejectsUnnamedPlaceholderEvenIfMemberNicknameMatches() {
+        for (placeholder in listOf("未命名", "未设置", "Unnamed")) {
+            val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+                chatInfo(listOf("聊天信息(6)", "群聊名称", placeholder, "盈峰AI投研实习", "群公告")),
+                groupChat,
+            )
+            assertFalse(placeholder, result.ok)
+            assertEquals(placeholder, "confirm_mismatch", result.errorCode)
+        }
+    }
+
+    @Test
+    fun groupChatInfoWithoutNameLabelRequiresCountedHeader() {
+        val bodyOnly = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(
+                texts = listOf("聊天信息(6)", "群公告", "盈峰AI投研实习"),
+                headers = listOf("聊天信息(6)"),
+            ),
+            groupChat,
+        )
+        assertFalse(bodyOnly.ok)
+        assertEquals("confirm_mismatch", bodyOnly.errorCode)
+        val headerCounted = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(
+                texts = listOf("聊天信息(6)", "群公告"),
+                headers = listOf("盈峰AI投研实习(6)"),
+            ),
+            groupChat,
+        )
+        assertTrue(headerCounted.ok)
+    }
+
+    @Test
+    fun groupChatInfoRejectsNonWechatPackage() {
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("聊天信息(6)", "群聊名称", "盈峰AI投研实习"), pkg = "com.android.launcher3"),
+            groupChat,
+        )
+        assertFalse(result.ok)
+        assertEquals("not_target_app", result.errorCode)
+    }
+
     @Test
     fun privateVoiceStillRejectsGroupHeaderAfterGroupSupport() {
         val err = assertThrows(CmdError::class.java) {
