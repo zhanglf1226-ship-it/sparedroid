@@ -534,6 +534,9 @@ object VoiceChatPrepare {
         snapshot: WindowSnapshot,
         expectedChat: String,
         expectedWindowId: Int? = null,
+        chatInfoVerified: Boolean = false,
+        chatInfoWindowId: Int = -1,
+        verifiedPreHeaders: Set<String> = emptySet(),
     ) {
         val cleanChat = normalizeUiText(expectedChat)
         if (cleanChat.isEmpty()) {
@@ -573,6 +576,16 @@ object VoiceChatPrepare {
         // 头像兜底只把标题带 cleanHeaders 当作冲突集。
         // 顶栏扫描带里低于 headerBottom 的气泡/时间戳不得再阻断已匹配的来信头像。
         if (dmAvatarsMatchChat(cleanHeaders, snapshot.leftAvatarOwners, cleanChat)) {
+            return
+        }
+        if (chatInfoVerified && chatInfoWindowId >= 0 && snapshot.windowId == chatInfoWindowId) {
+            if (hasConflictingPrivateHeader(snapshot.headerTexts, snapshot.topBarTexts, cleanChat) ||
+                snapshot.leftAvatarOwners.any { normalizeUiText(it) != cleanChat }
+            ) throw CmdError("confirm_mismatch", "聊天信息页核验后私聊标题或头像发生变化，已中止")
+            val normalizedPre = verifiedPreHeaders.map(::normalizeUiText).filter { it.isNotEmpty() }.toSet()
+            if (snapshot.headerTexts.any { val text = normalizeUiText(it); text.isNotEmpty() && !isBenignHeaderNoise(text) && text !in normalizedPre }) {
+                throw CmdError("confirm_mismatch", "聊天信息页核验后出现未核验顶栏文本，已中止")
+            }
             return
         }
         throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")
@@ -648,6 +661,14 @@ object VoiceChatPrepare {
         val groupNameValuePlaceholder: Boolean = false,
     )
 
+    data class PrivateChatInfoResult(
+        val ok: Boolean,
+        val hasTitle: Boolean,
+        val hasGroupMarker: Boolean,
+        val memberNameCount: Int,
+        val errorCode: String? = null,
+    )
+
     private val CHAT_INFO_COUNT = Regex("""(?:聊天信息|Chat Info)\s*[(（](\d+)[)）]""", RegexOption.IGNORE_CASE)
     private val GROUP_INFO_MARKERS = listOf(
         "群聊名称", "Group Name", "群公告", "Group Notice", "群二维码", "Group QR Code",
@@ -691,6 +712,44 @@ object VoiceChatPrepare {
         return text.contains("聊天信息(") || text.contains("聊天信息（") ||
             text.contains("群公告") || text.contains("查找聊天记录") ||
             text.contains("Search Chat History", ignoreCase = true)
+    }
+
+    private fun isPrivateChatInfoTitle(raw: String?): Boolean {
+        val text = normalizeUiText(raw).trimEnd(',', '，', '、', ':', '：').trim()
+        return text.equals("聊天信息", ignoreCase = true) || text.equals("Chat Info", ignoreCase = true)
+    }
+
+    fun verifyPrivateChatInfoPage(nodes: List<GroupChatInfoNode>, expectedChat: String): PrivateChatInfoResult {
+        val cleanExpected = normalizeUiText(expectedChat)
+        val values = nodes.flatMap { listOf(it.text, it.contentDescription) }.map(::normalizeUiText)
+            .filter { it.isNotEmpty() }.distinct()
+        val hasGroupMarker = values.any { value ->
+            CHAT_INFO_COUNT.containsMatchIn(value) || GROUP_INFO_MARKERS.any { value.contains(it, ignoreCase = true) }
+        }
+        val hasTitle = values.any(::isPrivateChatInfoTitle)
+        if (hasGroupMarker) return PrivateChatInfoResult(false, hasTitle, true, 0, "not_private_chat")
+        if (!hasTitle || cleanExpected.isEmpty()) return PrivateChatInfoResult(false, hasTitle, false, 0, "confirm_mismatch")
+        val titleBottom = nodes.filter { isPrivateChatInfoTitle(it.text) || isPrivateChatInfoTitle(it.contentDescription) }
+            .maxOfOrNull { it.bottom } ?: 0
+        val settings = setOf("查找聊天记录", "Search Chat History", "消息免打扰", "置顶聊天", "提醒", "设置当前聊天背景", "清空聊天记录", "投诉", "保存到通讯录")
+        val firstSettingTop = nodes.filter { node -> listOf(node.text, node.contentDescription).map(::normalizeUiText).any { it in settings } }
+            .minOfOrNull { it.top }
+        val fixed = setOf("返回", "Back", "聊天信息", "Chat Info", "添加成员", "Add", "移除成员", "更多", "更多信息")
+        val memberNames = nodes.filter { it.top >= titleBottom && (firstSettingTop == null || it.top < firstSettingTop) }
+            .flatMap { listOf(it.text, it.contentDescription) }.map(::normalizeUiText)
+            .filter { it.isNotEmpty() && it !in fixed && !isBenignHeaderNoise(it) && it !in settings && it !in GROUP_INFO_MARKERS }
+            .toSet()
+        val ok = memberNames.size == 1 && memberNames.single() == cleanExpected
+        return PrivateChatInfoResult(ok, true, false, memberNames.size, if (ok) null else "confirm_mismatch")
+    }
+
+    fun hasConflictingPrivateHeader(headerTexts: List<String>, topBarTexts: List<String>, expectedChat: String): Boolean {
+        val cleanExpected = normalizeUiText(expectedChat)
+        return (headerTexts + topBarTexts).map(::normalizeUiText).any { text ->
+            if (text.isEmpty() || isBenignHeaderNoise(text)) return@any false
+            if (COUNTED_TITLE.find(text)?.groupValues?.getOrNull(2)?.toIntOrNull()?.let { it >= 2 } == true) return@any true
+            text != cleanExpected && !titleNameMatches(text, cleanExpected)
+        }
     }
 
     fun isGroupNamePlaceholder(raw: String?): Boolean {
@@ -1032,7 +1091,14 @@ object VoiceChatPrepare {
                 verifiedPreHeaders = verifiedPreHeaders,
             )
         } else {
-            verifyPrivateChatWindow(snapshot, expectedChat, expectedWindowId)
+            verifyPrivateChatWindow(
+                snapshot,
+                expectedChat,
+                expectedWindowId,
+                chatInfoVerified = verifiedViaChatInfo,
+                chatInfoWindowId = verifiedWindowId ?: -1,
+                verifiedPreHeaders = verifiedPreHeaders,
+            )
         }
     }
 
@@ -1110,9 +1176,10 @@ object VoiceChatPrepare {
                 )
                 return first
             } catch (firstError: CmdError) {
-                if (!viaChatInfo && isGroup && firstError.code == "confirm_mismatch" &&
+                if (!viaChatInfo && firstError.code == "confirm_mismatch" &&
                     first.packageName == WECHAT_PACKAGE && first.windowId == openedWindowId &&
-                    !hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat) &&
+                    (if (isGroup) !hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
+                     else !hasConflictingPrivateHeader(first.headerTexts, first.topBarTexts, cleanChat)) &&
                     verifyViaChatInfo != null
                 ) {
                     val verified = runCatching { verifyViaChatInfo(openedWindowId) }.getOrDefault(false)
@@ -1126,7 +1193,7 @@ object VoiceChatPrepare {
                             refreshed,
                             expectedChat = cleanChat,
                             expectedWindowId = openedWindowId,
-                            isGroup = true,
+                            isGroup = isGroup,
                             verifiedViaChatInfo = true,
                             verifiedWindowId = lockedWindowId,
                             verifiedPreHeaders = preHeaders,
@@ -1137,7 +1204,8 @@ object VoiceChatPrepare {
                 if (!viaChatInfo || firstError.code != "confirm_mismatch") throw firstError
                 if (first.packageName != WECHAT_PACKAGE ||
                     first.windowId != openedWindowId ||
-                    hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
+                    (if (isGroup) hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
+                     else hasConflictingPrivateHeader(first.headerTexts, first.topBarTexts, cleanChat))
                 ) {
                     throw firstError
                 }
@@ -1147,7 +1215,8 @@ object VoiceChatPrepare {
                     val retry = readWindow(openedWindowId)
                         ?: return@repeat
                     if (retry.packageName != WECHAT_PACKAGE || retry.windowId != openedWindowId ||
-                        hasConflictingGroupHeader(retry.headerTexts, retry.topBarTexts, cleanChat)
+                        (if (isGroup) hasConflictingGroupHeader(retry.headerTexts, retry.topBarTexts, cleanChat)
+                         else hasConflictingPrivateHeader(retry.headerTexts, retry.topBarTexts, cleanChat))
                     ) {
                         throw CmdError("confirm_mismatch", "聊天信息页核验后窗口或群标题发生变化，已中止")
                     }
