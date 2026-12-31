@@ -234,11 +234,6 @@ class BotAccessibilityService : AccessibilityService() {
         return matchedWindowId
     }
 
-    private fun isGroupChatInfoLabel(raw: String?): Boolean {
-        val text = normalizeUiText(raw)
-        return text == "更多信息" || text == "聊天信息" || text == "Chat info" || text == "Chat Info"
-    }
-
     private fun findChatInfoButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val m = resources.displayMetrics
         val topLimit = (m.heightPixels * 0.15).toInt()
@@ -251,7 +246,7 @@ class BotAccessibilityService : AccessibilityService() {
             if (visibleClickable != null || n.isEditable) return@walk
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r) || r.top >= topLimit || r.centerX() <= minCenterX) return@walk
-            if (!isGroupChatInfoLabel(n.text?.toString()) && !isGroupChatInfoLabel(n.contentDescription?.toString())) return@walk
+            if (!isChatInfoControlLabel(n.text?.toString()) && !isChatInfoControlLabel(n.contentDescription?.toString())) return@walk
             if (n.isVisibleToUser && n.isClickable && visibleClickable == null) visibleClickable = n
             if (n.isVisibleToUser && visibleAny == null) visibleAny = n
             if (fallback == null) fallback = n
@@ -2101,7 +2096,7 @@ class BotAccessibilityService : AccessibilityService() {
         TreeDumper.walk(root) { n ->
             if (!n.isVisibleToUser) return@walk
             val desc = n.contentDescription?.toString()?.trim()
-            if (desc == "更多信息" || desc == "Chat info") {
+            if (isChatInfoControlLabel(desc)) {
                 n.getBoundsInScreen(rect)
                 if (rect.bottom > 0 && rect.bottom < m.heightPixels * 0.25) {
                     headerBottom = maxOf(headerBottom, rect.bottom)
@@ -2235,7 +2230,7 @@ class BotAccessibilityService : AccessibilityService() {
         TreeDumper.walk(root) { n ->
             if (!n.isVisibleToUser) return@walk
             val desc = n.contentDescription?.toString()?.trim()
-            if (desc == "更多信息" || desc == "Chat info") {
+            if (isChatInfoControlLabel(desc)) {
                 n.getBoundsInScreen(rect)
                 if (rect.bottom > 0 && rect.bottom < m.heightPixels * 0.25) {
                     headerBottom = maxOf(headerBottom, rect.bottom)
@@ -2571,51 +2566,24 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         fun checkTier(requireVisible: Boolean): Boolean {
-            var hit = false
-            var headerBottom = (m.heightPixels * 0.11).toInt()
-            val topBarTexts = mutableListOf<String>()
+            val nodes = mutableListOf<TopBarCandidateNode>()
             TreeDumper.walk(root) { n ->
                 if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
-                val t = normalizeUiText(n.text?.toString()).ifEmpty { normalizeUiText(n.contentDescription?.toString()) }
-                if (t.isEmpty()) return@walk
-                n.getBoundsInScreen(r)
-                if (isOnScreenBounds(r) && r.top < limit) {
-                    val txt = normalizeUiText(n.text?.toString())
-                    if (!txt.isNullOrEmpty()) topBarTexts.add(txt)
-                    val descText = normalizeUiText(n.contentDescription?.toString())
-                    if (!descText.isNullOrEmpty() && descText != txt) topBarTexts.add(descText)
-                    if (titleNameMatches(normalizeUiText(n.text?.toString()), chat) || titleNameMatches(normalizeUiText(n.contentDescription?.toString()), chat)) hit = true
-                }
-                val desc = normalizeUiText(n.contentDescription?.toString())
-                if (isOnScreenBounds(r) && r.top < limit && (desc == "更多信息" || desc == "Chat info") && r.bottom > 0) {
-                    headerBottom = r.bottom
-                }
-            }
-            if (expectedGroup == true) {
-                return groupHeaderMatches(topBarTexts, chat, requireMemberCount = isWechat)
-            }
-            if (expectedGroup == false && dmHeaderRejectsGroup(topBarTexts)) {
-                return false
-            }
-            if (hit) return true
-            if (!isWechat) return false
-
-            val halfWidth = m.widthPixels / 2
-            val headerTexts = mutableListOf<String>()
-            val leftAvatarOwners = mutableListOf<String>()
-            TreeDumper.walk(root) { n ->
-                if ((requireVisible && !n.isVisibleToUser) || n.isEditable) return@walk
+                val txt = n.text?.toString()
+                val desc = n.contentDescription?.toString()
+                if (txt.isNullOrBlank() && desc.isNullOrBlank()) return@walk
                 n.getBoundsInScreen(r)
                 if (!isOnScreenBounds(r)) return@walk
-                val text = n.text?.toString()?.trim()
-                    if (!text.isNullOrEmpty() && r.centerY() < headerBottom && !isFixedNavigationLabel(text)) {
-                    headerTexts.add(text)
-                }
-                if (r.centerY() >= headerBottom && r.centerX() < halfWidth) {
-                    extractAvatarOwner(n.contentDescription?.toString())?.let { leftAvatarOwners.add(it) }
-                }
+                nodes.add(TopBarCandidateNode(txt, desc, r.left, r.top, r.right, r.bottom))
             }
-            return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
+            return evaluateTitleMatchTier(
+                nodes = nodes,
+                chat = chat,
+                expectedGroup = expectedGroup,
+                isWechat = isWechat,
+                screenWidth = m.widthPixels,
+                screenHeight = m.heightPixels,
+            )
         }
 
         return checkTier(requireVisible = true) || checkTier(requireVisible = false)
@@ -2739,25 +2707,21 @@ class BotAccessibilityService : AccessibilityService() {
     private fun isChatComposerReady(root: AccessibilityNodeInfo): Boolean =
         findEditable(root) != null || findVoiceHoldButton(root) != null
 
-    private fun isChatInfoControlLabel(raw: String?): Boolean {
-        val text = normalizeUiText(raw)
-        return text == "更多信息" || text == "Chat info" || text == "Chat Info"
-    }
-
-    /** 仅在顶栏带 `r.top < 0.15 * H` 内定位「更多信息」/ Chat info，供 headerBottom 计算。 */
+    /** 仅在顶栏带 `r.top < 0.15 * H` 内定位右上角「更多信息 / 聊天信息 / Chat info」，供 headerBottom 计算。 */
     private fun locateMoreInfoBottom(root: AccessibilityNodeInfo, topBarLimit: Int): Int? {
+        val m = resources.displayMetrics
         val r = Rect()
-        var found: Int? = null
+        val topNodes = mutableListOf<TopBarCandidateNode>()
         TreeDumper.walk(root) { n ->
-            if (found != null || n.isEditable) return@walk
+            if (n.isEditable) return@walk
+            val txt = n.text?.toString()
+            val desc = n.contentDescription?.toString()
+            if (txt.isNullOrBlank() && desc.isNullOrBlank()) return@walk
             n.getBoundsInScreen(r)
-            if (!isOnScreenBounds(r) || r.top >= topBarLimit) return@walk
-            if (r.bottom <= 0) return@walk
-            if (isChatInfoControlLabel(n.text?.toString()) || isChatInfoControlLabel(n.contentDescription?.toString())) {
-                found = r.bottom
-            }
+            if (!isOnScreenBounds(r) || r.top >= topBarLimit || r.bottom <= 0) return@walk
+            topNodes.add(TopBarCandidateNode(txt, desc, r.left, r.top, r.right, r.bottom))
         }
-        return found
+        return locateChatInfoControlBottom(topNodes, m.widthPixels, m.heightPixels)
     }
 
     private fun voiceSnapshotHeaderBottom(root: AccessibilityNodeInfo): Int {
@@ -2800,13 +2764,13 @@ class BotAccessibilityService : AccessibilityService() {
                 val descText = normalizeUiText(n.contentDescription?.toString())
                 if (txt.isNotEmpty()) {
                     topTarget.add(txt)
-                    if (r.centerY() < headerBottom && r.bottom <= headerBottom + 12 && !isBenignHeaderNoise(txt)) {
+                    if (isInHeaderBand(r.centerY(), r.bottom, headerBottom) && !isBenignHeaderNoise(txt)) {
                         headerTarget.add(txt)
                     }
                 }
                 if (descText.isNotEmpty() && descText != txt) {
                     topTarget.add(descText)
-                    if (r.centerY() < headerBottom && r.bottom <= headerBottom + 12 && !isBenignHeaderNoise(descText)) {
+                    if (isInHeaderBand(r.centerY(), r.bottom, headerBottom) && !isBenignHeaderNoise(descText)) {
                         headerTarget.add(descText)
                     }
                 }

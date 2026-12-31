@@ -469,7 +469,7 @@ internal class WalkDriver(private val svc: BotAccessibilityService, private val 
                         if (r.left >= 970 && label in setOf("更多功能", "更多", "More functions", "More")) more.add(position)
                     }
                     if (r.left >= 900 && r.top >= 100 && r.bottom <= 260 &&
-                        n.contentDescription?.toString() in setOf("更多信息", "聊天信息", "Chat info")) add(n)
+                        isChatInfoControlLabel(n.contentDescription?.toString())) add(n)
                 } else if (r.top >= 90 && r.bottom <= 920 && !n.isEditable) {
                     val card = if (r.top >= 260 && r.bottom <= 760) button(n) else null
                     if (card != null && n.className?.toString()?.endsWith("ImageView") == true &&

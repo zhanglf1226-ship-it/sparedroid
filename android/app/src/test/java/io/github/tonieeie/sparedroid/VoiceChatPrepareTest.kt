@@ -1231,6 +1231,10 @@ class VoiceChatPrepareTest {
         assertEquals(320, VoiceChatPrepare.computeHeaderBottom(2670, 320))
         assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, 600))
         assertTrue(VoiceChatPrepare.computeHeaderBottom(2520, 254) <= 258)
+        val dmChatInfoBtn = TopBarCandidateNode(null, "聊天信息", 936, 126, 1080, 254)
+        assertEquals(254, VoiceChatPrepare.computeHeaderBottom(2520, locateChatInfoControlBottom(listOf(dmChatInfoBtn), 1080, 2520)))
+        assertFalse(isInHeaderBand(centerY = 273, bottom = 299, headerBottom = 254))
+        assertTrue(isInHeaderBand(centerY = 185, bottom = 220, headerBottom = 254))
     }
 
     @Test
