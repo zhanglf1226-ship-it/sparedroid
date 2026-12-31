@@ -51,6 +51,47 @@ fun groupHeaderMatches(
 fun dmHeaderRejectsGroup(headerTexts: List<String>): Boolean =
     headerTexts.any { hasGroupMemberCount(normalizeUiText(it)) }
 
+private val GROUP_COUNT_ONLY = Regex("""^[(（](\d+)[)）]$""")
+
+/**
+ * 语音群聊定窗用的精确群标题：归一化后必须等于目标群名，并带 N>=2 的人数后缀。
+ * 接受单节点「群名(12)」/「群名（12）」，或拆成「群名」+「(12)」。
+ * 不接受截短前缀、无人数后缀的同名私聊、其他群名，也不走头像兜底。
+ */
+fun exactGroupHeaderMatches(headerTexts: List<String>, chat: String): Boolean {
+    val cleanChat = normalizeUiText(chat)
+    if (cleanChat.isEmpty()) return false
+    val cleaned = headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+    if (cleaned.isEmpty()) return false
+    var sawExactName = false
+    var sawExactCounted = false
+    var sawSplitCount = false
+    for (title in cleaned) {
+        if (title == cleanChat) {
+            sawExactName = true
+            continue
+        }
+        val countOnly = GROUP_COUNT_ONLY.matchEntire(title)
+        if (countOnly != null) {
+            val count = countOnly.groupValues[1].toIntOrNull() ?: return false
+            if (count < 2) return false
+            sawSplitCount = true
+            continue
+        }
+        val attached = MEMBER_COUNT.find(title)
+        if (attached != null && attached.range.last == title.lastIndex) {
+            val stem = normalizeUiText(title.substring(0, attached.range.first))
+            val count = attached.groupValues[1].toIntOrNull() ?: return false
+            if (stem == cleanChat && count >= 2) {
+                sawExactCounted = true
+                continue
+            }
+        }
+        return false
+    }
+    return sawExactCounted || (sawExactName && sawSplitCount)
+}
+
 /**
  * 聊天界面标题栏的一行字是不是会话 [chat]。纯函数，不碰界面，方便单独测。
  *

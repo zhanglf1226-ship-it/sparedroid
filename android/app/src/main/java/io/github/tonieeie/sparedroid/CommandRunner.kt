@@ -186,11 +186,12 @@ object CommandRunner {
             } else null
             val allowSearch = args.optBoolean("allow_search", false)
 
+            val voiceIsGroup = args.optBoolean("is_group", false)
             if (type == "prepare_voice_chat") {
                 VoiceChatPrepare.validateCommandArgs(
                     chat = args.optString("chat"),
                     app = args.optString("app"),
-                    isGroup = expectedGroup == true,
+                    isGroup = voiceIsGroup,
                 )
             }
 
@@ -442,13 +443,14 @@ object CommandRunner {
                     VoiceChatPrepare.validateCommandArgs(
                         chat = chat,
                         app = app,
-                        isGroup = expectedGroup == true,
+                        isGroup = voiceIsGroup,
                     )
                     touchedUi = true
                     val receipt = svc.prepareVoiceChat(
                         chat = chat,
                         app = app,
                         allowSearch = args.optBoolean("allow_search", true),
+                        isGroup = voiceIsGroup,
                     )
                     val keys = receipt.keys()
                     while (keys.hasNext()) {
@@ -482,7 +484,7 @@ object CommandRunner {
             result.put("ok", false).put("error", e.code).put("message", if (privateShare) "private_share_failed" else e.message)
             if (type == "prepare_voice_chat") {
                 val diag = runCatching {
-                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = false) ?: "svc=null"
+                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = args.optBoolean("is_group", false)) ?: "svc=null"
                 }.getOrDefault("diag_err")
                 result.put("diag", diag)
                 runCatching {
@@ -503,7 +505,7 @@ object CommandRunner {
             result.put("ok", false).put("error", "exception").put("message", if (privateShare) "private_share_failed" else e.toString())
             if (type == "prepare_voice_chat") {
                 val diag = runCatching {
-                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = false) ?: "svc=null"
+                    svc?.voiceDiagSummary(args.optString("chat"), expectedGroup = args.optBoolean("is_group", false)) ?: "svc=null"
                 }.getOrDefault("diag_err")
                 result.put("diag", diag)
                 runCatching {

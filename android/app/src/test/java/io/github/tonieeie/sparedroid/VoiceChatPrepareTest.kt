@@ -232,10 +232,7 @@ class VoiceChatPrepareTest {
 
     @Test
     fun rejectsGroupFlagEmptyChatAndNonWeChatPackage() {
-        val groupErr = assertThrows(CmdError::class.java) {
-            VoiceChatPrepare.validateCommandArgs("0xFehling", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = true)
-        }
-        assertEquals("voice_group_forbidden", groupErr.code)
+        VoiceChatPrepare.validateCommandArgs("盈峰AI投研实习", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = true)
 
         val emptyErr = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.validateCommandArgs("   ", VoiceChatPrepare.WECHAT_PACKAGE, isGroup = false)
@@ -1361,5 +1358,110 @@ class VoiceChatPrepareTest {
             }
             assertEquals("confirm_mismatch", err.code)
         }
+    }
+
+    private val groupChat = "盈峰AI投研实习"
+
+    private fun groupSnapshot(
+        headers: List<String>,
+        topBar: List<String> = headers + listOf("返回", "更多信息"),
+        leftAvatars: List<String> = emptyList(),
+        pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
+    ) = snapshot(
+        headers = headers,
+        topBar = topBar,
+        leftAvatars = leftAvatars,
+        pkg = pkg,
+        nodes = listOf(holdNode()),
+    )
+
+    private fun prepareGroup(snap: VoiceChatPrepare.WindowSnapshot) = VoiceChatPrepare.prepare(
+        chat = groupChat,
+        isGroup = true,
+        openChat = { _, _ -> 42 },
+        readWindow = { snap },
+        clickNode = { true },
+        waitForHold = { _, probe -> probe() },
+        nowMs = { 1_798_650_000_000L },
+    )
+
+    @Test
+    fun groupVoiceAcceptsExactHalfwidthAndFullwidthMemberCount() {
+        for (title in listOf("盈峰AI投研实习(12)", "盈峰AI投研实习（12）")) {
+            val receipt = prepareGroup(groupSnapshot(headers = listOf(title)))
+            assertEquals(groupChat, receipt.verifiedTitle)
+            assertTrue(receipt.isGroup)
+        }
+    }
+
+    @Test
+    fun groupVoiceAcceptsSplitNameAndMemberCountNodes() {
+        val receipt = prepareGroup(groupSnapshot(headers = listOf("盈峰AI投研实习", "(12)")))
+        assertEquals(groupChat, receipt.verifiedTitle)
+        assertTrue(receipt.isGroup)
+    }
+
+    @Test
+    fun groupVoiceRejectsSameNameDirectChatWithoutMemberCount() {
+        for (headers in listOf(listOf("盈峰AI投研实习"), listOf("盈峰AI投研实习(1)"), listOf("盈峰AI投研实习", "(1)"))) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyGroupChatWindow(
+                    groupSnapshot(headers = headers),
+                    expectedChat = groupChat,
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("not_group_chat", err.code)
+        }
+    }
+
+    @Test
+    fun groupVoiceRejectsOtherGroupAndTruncatedPrefix() {
+        for (headers in listOf(listOf("其他群(12)"), listOf("盈峰AI(12)"), listOf("盈峰AI投研实习(12)", "其他群(8)"))) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyGroupChatWindow(
+                    groupSnapshot(headers = headers),
+                    expectedChat = groupChat,
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("confirm_mismatch", err.code)
+        }
+    }
+
+    @Test
+    fun groupVoiceNeverFallsBackToAvatarsWhenTitleHidden() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(
+                    headers = emptyList(),
+                    topBar = listOf("返回", "更多信息"),
+                    leftAvatars = listOf("盈峰AI投研实习"),
+                ),
+                expectedChat = groupChat,
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("not_group_chat", err.code)
+    }
+
+    @Test
+    fun privateVoiceStillRejectsGroupHeaderAfterGroupSupport() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(
+                snapshot(headers = listOf("盈峰AI投研实习(12)"), leftAvatars = listOf("盈峰AI投研实习")),
+                expectedChat = "盈峰AI投研实习",
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("voice_group_forbidden", err.code)
+        val launcher = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf("盈峰AI投研实习(12)"), pkg = "com.android.launcher3"),
+                expectedChat = groupChat,
+                expectedWindowId = 42,
+            )
+        }
+        assertEquals("not_target_app", launcher.code)
     }
 }

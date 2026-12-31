@@ -107,8 +107,6 @@ def test_prepare_voice_chat_enqueue_dispatch_and_receipt_roundtrip(make_bot):
 
 def test_prepare_voice_chat_api_rejects_groups_empty_chat_disallowed_and_disabled(make_bot):
     bot, _ = make_bot()
-    with pytest.raises(ValueError, match="group"):
-        bot.prepare_voice_chat(TARGET_DM, is_group=True)
     with pytest.raises(ValueError, match="non-empty"):
         bot.prepare_voice_chat("   ")
     with pytest.raises(ValueError, match="SPAREDROID_CHATS"):
@@ -155,9 +153,9 @@ def test_commands_dispatch_gate_blocks_unsafe_direct_db_prepare_voice_chat(make_
         {"chat": "未入白名单同事", "app": WECHAT, "is_group": False, "allow_search": True, "return_home": False},
         ttl_s=30,
     )
-    group_cmd = bot.store.enqueue(
+    unlisted_group_cmd = bot.store.enqueue(
         "prepare_voice_chat",
-        {"chat": "内部投研群", "app": WECHAT, "is_group": True, "allow_search": True, "return_home": False},
+        {"chat": "未入白名单群", "app": WECHAT, "is_group": True, "allow_search": True, "return_home": False},
         ttl_s=30,
     )
     empty_cmd = bot.store.enqueue(
@@ -181,7 +179,7 @@ def test_commands_dispatch_gate_blocks_unsafe_direct_db_prepare_voice_chat(make_
 
     for cid, expected_err in (
         (not_allowlisted_cmd["id"], "chat_not_allowed"),
-        (group_cmd["id"], "voice_group_forbidden"),
+        (unlisted_group_cmd["id"], "chat_not_allowed"),
         (empty_cmd["id"], "chat_not_allowed"),
         (ignored_cmd["id"], "chat_not_allowed"),
         (wrong_app_cmd["id"], "not_allowed_app"),
@@ -191,6 +189,21 @@ def test_commands_dispatch_gate_blocks_unsafe_direct_db_prepare_voice_chat(make_
         res = json.loads(row["result"])
         assert res["ok"] is False
         assert res["error"] == expected_err
+
+
+def test_prepare_voice_chat_allows_allowlisted_group_and_keeps_default_dm(make_bot):
+    bot, _ = make_bot(chats=frozenset({TARGET_DM, "内部投研群"}))
+    dm_id = bot.prepare_voice_chat(TARGET_DM)
+    group_id = bot.prepare_voice_chat("内部投研群", is_group=True)
+    dispatched = bot.commands()
+    by_id = {cmd["id"]: cmd for cmd in dispatched}
+    assert by_id[dm_id]["args"]["is_group"] is False
+    assert by_id[group_id]["args"]["chat"] == "内部投研群"
+    assert by_id[group_id]["args"]["is_group"] is True
+    assert by_id[group_id]["args"]["app"] == WECHAT
+
+    with pytest.raises(ValueError, match="SPAREDROID_CHATS"):
+        bot.prepare_voice_chat("未入白名单群", is_group=True)
 
 
 def test_commands_dispatch_gate_respects_reply_feature_switch(make_bot):
