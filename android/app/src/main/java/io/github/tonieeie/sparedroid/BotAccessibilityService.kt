@@ -385,13 +385,25 @@ class BotAccessibilityService : AccessibilityService() {
         if (checked == null || !checked.ok) {
             throw CmdError(err, "聊天信息页未能确认目标群聊")
         }
-        val backRoot = waitFor(2_500) {
-            appRoots().firstOrNull {
-                it.packageName?.toString() == PrivateShare.WECHAT &&
-                    it.windowId == chatWindowId &&
-                    isChatComposerReady(it)
+        fun settledBackRoot(): AccessibilityNodeInfo? = appRoots().firstOrNull {
+            if (it.packageName?.toString() != PrivateShare.WECHAT ||
+                it.windowId != chatWindowId ||
+                !isChatComposerReady(it) ||
+                chatInfoHasGroupNameLabel(it) ||
+                chatInfoPageFallbackVisible(it)
+            ) {
+                return@firstOrNull false
             }
-        } ?: throw CmdError("confirm_mismatch", "聊天信息页核验后未回到原聊天窗口")
+            val returned = snapshotVoiceWindow(it).first
+            VoiceChatPrepare.isSettledGroupChatInfoReturn(returned, chat, preHeaders)
+        }
+        val firstBackRoot = waitFor(2_500) { settledBackRoot() }
+        if (firstBackRoot == null) {
+            throw CmdError("confirm_mismatch", "聊天信息页核验后未回到稳定的原聊天窗口")
+        }
+        Thread.sleep(150)
+        val backRoot = settledBackRoot()
+            ?: throw CmdError("confirm_mismatch", "聊天信息页核验后原聊天窗口过渡未稳定")
         lastGroupChatInfoVerified = true
         lastGroupChatInfoWindowId = backRoot.windowId
         lastGroupChatInfoPreHeaders = preHeaders

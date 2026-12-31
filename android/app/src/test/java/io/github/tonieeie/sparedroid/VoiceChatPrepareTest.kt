@@ -1363,11 +1363,13 @@ class VoiceChatPrepareTest {
     private val groupChat = "盈峰AI投研实习"
 
     private fun groupSnapshot(
+        windowId: Int = 42,
         headers: List<String>,
         topBar: List<String> = headers + listOf("返回", "更多信息"),
         leftAvatars: List<String> = emptyList(),
         pkg: String? = VoiceChatPrepare.WECHAT_PACKAGE,
     ) = snapshot(
+        windowId = windowId,
         headers = headers,
         topBar = topBar,
         leftAvatars = leftAvatars,
@@ -1392,6 +1394,121 @@ class VoiceChatPrepareTest {
             assertEquals(groupChat, receipt.verifiedTitle)
             assertTrue(receipt.isGroup)
         }
+    }
+
+    @Test
+    fun groupVoiceRetriesTransientHeaderAfterChatInfoReturnAndSettles() {
+        val preHeader = "微信原生界面元素甲乙丙"
+        val transient = groupSnapshot(headers = listOf("返回聊天过渡文本"))
+        val settled = groupSnapshot(headers = listOf(preHeader))
+        var reads = 0
+        val receipt = VoiceChatPrepare.prepare(
+            chat = groupChat,
+            isGroup = true,
+            openChat = { _, _ -> 42 },
+            readWindow = {
+                reads++
+                if (reads == 1) transient else settled
+            },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+            chatInfoVerified = { true },
+            chatInfoWindowId = { 42 },
+            chatInfoPreHeaders = { setOf(preHeader) },
+            groupInfoReturnRetryDelayMs = 0,
+            groupInfoReturnDelay = {},
+        )
+        assertEquals(groupChat, receipt.verifiedTitle)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun groupVoiceChatInfoSettlingRejectsConflictWindowDriftAndPersistentText() {
+        val conflict = groupSnapshot(headers = listOf("其他群(5)"))
+        val conflictError = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = groupChat,
+                isGroup = true,
+                openChat = { _, _ -> 42 },
+                readWindow = { conflict },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_650_000_000L },
+                chatInfoVerified = { true },
+                chatInfoWindowId = { 42 },
+                chatInfoPreHeaders = { setOf("盈峰AI投研实习(4)") },
+                groupInfoReturnRetryDelayMs = 0,
+                groupInfoReturnDelay = {},
+            )
+        }
+        assertEquals("confirm_mismatch", conflictError.code)
+
+        val moved = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = groupChat,
+                isGroup = true,
+                openChat = { _, _ -> 42 },
+                readWindow = { groupSnapshot(windowId = 43, headers = listOf("返回聊天过渡文本")) },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_650_000_000L },
+                chatInfoVerified = { true },
+                chatInfoWindowId = { 42 },
+                chatInfoPreHeaders = { setOf("盈峰AI投研实习(4)") },
+                groupInfoReturnRetryDelayMs = 0,
+                groupInfoReturnDelay = {},
+            )
+        }
+        assertEquals("confirm_mismatch", moved.code)
+
+        var reads = 0
+        val persistent = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = groupChat,
+                isGroup = true,
+                openChat = { _, _ -> 42 },
+                readWindow = {
+                    reads++
+                    groupSnapshot(headers = listOf("持续未核验文本"))
+                },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_650_000_000L },
+                chatInfoVerified = { true },
+                chatInfoWindowId = { 42 },
+                chatInfoPreHeaders = { setOf("盈峰AI投研实习(4)") },
+                groupInfoReturnRetryDelayMs = 0,
+                groupInfoReturnDelay = {},
+            )
+        }
+        assertEquals("confirm_mismatch", persistent.code)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun groupChatInfoReturnSettleHelperAcceptsOnlyKnownOrIgnorableHeaders() {
+        assertTrue(
+            VoiceChatPrepare.isSettledGroupChatInfoReturn(
+                snapshot = groupSnapshot(headers = listOf("浮窗", "30")),
+                expectedChat = groupChat,
+                verifiedPreHeaders = emptySet(),
+            )
+        )
+        assertTrue(
+            VoiceChatPrepare.isSettledGroupChatInfoReturn(
+                snapshot = groupSnapshot(headers = listOf("微信原生界面元素甲乙丙")),
+                expectedChat = groupChat,
+                verifiedPreHeaders = setOf("微信原生界面元素甲乙丙"),
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.isSettledGroupChatInfoReturn(
+                snapshot = groupSnapshot(headers = listOf("新的未核验过渡文本")),
+                expectedChat = groupChat,
+                verifiedPreHeaders = emptySet(),
+            )
+        )
     }
 
     @Test

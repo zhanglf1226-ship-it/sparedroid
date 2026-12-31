@@ -12,6 +12,8 @@ object VoiceChatPrepare {
     const val DEFAULT_KEYBOARD_SWITCH_TIMEOUT_MS = 1_500L
     const val DEFAULT_LAUNCH_PRIMARY_TIMEOUT_MS = 3_000L
     const val DEFAULT_LAUNCH_FALLBACK_TIMEOUT_MS = 4_500L
+    const val DEFAULT_GROUP_INFO_RETURN_RETRY_COUNT = 2
+    const val DEFAULT_GROUP_INFO_RETURN_RETRY_DELAY_MS = 150L
     const val MIN_RENDERED_TEXT_NODES = 4
     const val MIN_OCCLUDED_NODE_COUNT = 10
     const val MIN_OCCLUDED_TEXT_NODES = 2
@@ -922,6 +924,21 @@ object VoiceChatPrepare {
         return WECHAT_TIME_SEPARATOR.matches(text)
     }
 
+    /** 聊天信息页返回后的安全稳定态判定，严格复用群冲突和已核验顶栏证据。 */
+    fun isSettledGroupChatInfoReturn(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        verifiedPreHeaders: Set<String>,
+    ): Boolean {
+        if (snapshot.packageName != WECHAT_PACKAGE) return false
+        if (hasConflictingGroupHeader(snapshot.headerTexts, snapshot.topBarTexts, expectedChat)) return false
+        val cleanChat = normalizeUiText(expectedChat)
+        val normalizedPre = verifiedPreHeaders.map(::normalizeUiText).filter { it.isNotEmpty() }.toSet()
+        val headers = snapshot.headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() }
+        if (exactGroupHeaderMatches(headers, cleanChat)) return true
+        return headers.all { isIgnorableReturnedHeader(it) || it in normalizedPre }
+    }
+
     /**
      * 群聊语音定窗核验。仅当命令显式 `is_group=true` 时调用。
      * 标题带必须精确等于目标群名，并带 N>=2 的人数后缀；不走截短前缀，也不走头像兜底。
@@ -1075,6 +1092,9 @@ object VoiceChatPrepare {
         chatInfoVerified: () -> Boolean = { false },
         chatInfoWindowId: () -> Int? = { null },
         chatInfoPreHeaders: () -> Set<String> = { emptySet() },
+        groupInfoReturnRetryCount: Int = DEFAULT_GROUP_INFO_RETURN_RETRY_COUNT,
+        groupInfoReturnRetryDelayMs: Long = DEFAULT_GROUP_INFO_RETURN_RETRY_DELAY_MS,
+        groupInfoReturnDelay: (Long) -> Unit = { Thread.sleep(it) },
     ): PreparedVoiceReceipt {
         validateCommandArgs(chat = chat, app = app, isGroup = isGroup)
         val cleanChat = chat.trim()
@@ -1086,26 +1106,67 @@ object VoiceChatPrepare {
 
         val initialSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
-        verifyVoiceChatWindow(
-            initialSnap,
-            expectedChat = cleanChat,
-            expectedWindowId = openedWindowId,
-            isGroup = isGroup,
-            verifiedViaChatInfo = viaChatInfo,
-            verifiedWindowId = lockedWindowId,
-            verifiedPreHeaders = preHeaders,
-        )
+        fun verifyInitialWithSettling(first: WindowSnapshot): WindowSnapshot {
+            try {
+                verifyVoiceChatWindow(
+                    first,
+                    expectedChat = cleanChat,
+                    expectedWindowId = openedWindowId,
+                    isGroup = isGroup,
+                    verifiedViaChatInfo = viaChatInfo,
+                    verifiedWindowId = lockedWindowId,
+                    verifiedPreHeaders = preHeaders,
+                )
+                return first
+            } catch (firstError: CmdError) {
+                if (!viaChatInfo || firstError.code != "confirm_mismatch") throw firstError
+                if (first.packageName != WECHAT_PACKAGE ||
+                    first.windowId != openedWindowId ||
+                    hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
+                ) {
+                    throw firstError
+                }
+                var lastError = firstError
+                repeat(groupInfoReturnRetryCount.coerceAtMost(DEFAULT_GROUP_INFO_RETURN_RETRY_COUNT).coerceAtLeast(0)) {
+                    groupInfoReturnDelay(groupInfoReturnRetryDelayMs.coerceAtLeast(0L))
+                    val retry = readWindow(openedWindowId)
+                        ?: return@repeat
+                    if (retry.packageName != WECHAT_PACKAGE || retry.windowId != openedWindowId ||
+                        hasConflictingGroupHeader(retry.headerTexts, retry.topBarTexts, cleanChat)
+                    ) {
+                        throw CmdError("confirm_mismatch", "聊天信息页核验后窗口或群标题发生变化，已中止")
+                    }
+                    try {
+                        verifyVoiceChatWindow(
+                            retry,
+                            expectedChat = cleanChat,
+                            expectedWindowId = openedWindowId,
+                            isGroup = isGroup,
+                            verifiedViaChatInfo = viaChatInfo,
+                            verifiedWindowId = lockedWindowId,
+                            verifiedPreHeaders = preHeaders,
+                        )
+                        return retry
+                    } catch (retryError: CmdError) {
+                        if (retryError.code != "confirm_mismatch") throw retryError
+                        lastError = retryError
+                    }
+                }
+                throw lastError
+            }
+        }
+        val settledInitialSnap = verifyInitialWithSettling(initialSnap)
 
         val existingHold = findVoiceHoldNode(
-            initialSnap.composerNodes,
-            initialSnap.screenHeight,
-            initialSnap.screenWidth,
+            settledInitialSnap.composerNodes,
+            settledInitialSnap.screenHeight,
+            settledInitialSnap.screenWidth,
         )
         if (existingHold == null) {
             val switchBtn = findSwitchToVoiceNode(
-                initialSnap.composerNodes,
-                initialSnap.screenWidth,
-                initialSnap.screenHeight,
+                settledInitialSnap.composerNodes,
+                settledInitialSnap.screenWidth,
+                settledInitialSnap.screenHeight,
             ) ?: throw CmdError("voice_switch_failed", "未找到左下角「切换到按住说话」按钮")
 
             if (!clickNode(switchBtn)) {
