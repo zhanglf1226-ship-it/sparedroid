@@ -2000,6 +2000,96 @@ class VoiceChatPrepareTest {
         VoiceChatPrepare.assembleGroupChatInfo(VoiceChatPrepare.WECHAT_PACKAGE, nodes, headerBottom = 180)
 
     @Test
+    fun privateChatInfoPageAcceptsUniqueMemberBetweenTitleAndSettings() {
+        val result = VoiceChatPrepare.verifyPrivateChatInfoPage(
+            listOf(
+                infoNode("聊天信息,", 498, 144, 702, 219),
+                infoNode("0xFehling", 54, 506, 198, 567),
+                infoNode("添加成员", 294, 338, 462, 506),
+                infoNode("查找聊天记录", 48, 668, 354, 743),
+                infoNode("设置当前聊天背景", 48, 1399, 456, 1474),
+                infoNode("清空聊天记录", 48, 1592, 354, 1667),
+                infoNode("投诉", 48, 1785, 150, 1860),
+            ),
+            "0xFehling",
+        )
+        assertTrue(result.ok)
+        assertTrue(result.hasTitle)
+        assertEquals(1, result.memberNameCount)
+    }
+
+    @Test
+    fun privateChatInfoPageRejectsGroupMarkersAndCountedTitle() {
+        val counted = VoiceChatPrepare.verifyPrivateChatInfoPage(
+            listOf(infoNode("聊天信息(3)", 400, 100, 800, 180), infoNode("0xFehling", 54, 506, 198, 567), infoNode("查找聊天记录", 48, 668, 354, 743)),
+            "0xFehling",
+        )
+        assertFalse(counted.ok)
+        val marked = VoiceChatPrepare.verifyPrivateChatInfoPage(
+            listOf(infoNode("聊天信息", 400, 100, 800, 180), infoNode("群聊名称", 48, 610, 280, 658), infoNode("0xFehling", 54, 506, 198, 567)),
+            "0xFehling",
+        )
+        assertFalse(marked.ok)
+    }
+
+    @Test
+    fun privateChatInfoPageRejectsOtherOrMultipleMembers() {
+        val other = VoiceChatPrepare.verifyPrivateChatInfoPage(
+            listOf(infoNode("聊天信息", 400, 100, 800, 180), infoNode("Alice", 54, 506, 198, 567), infoNode("查找聊天记录", 48, 668, 354, 743)),
+            "0xFehling",
+        )
+        assertFalse(other.ok)
+        val multiple = VoiceChatPrepare.verifyPrivateChatInfoPage(
+            listOf(infoNode("聊天信息", 400, 100, 800, 180), infoNode("0xFehling", 54, 506, 198, 567), infoNode("Bob", 220, 506, 360, 567), infoNode("查找聊天记录", 48, 668, 354, 743)),
+            "0xFehling",
+        )
+        assertFalse(multiple.ok)
+    }
+
+    @Test
+    fun privateChatInfoVerifiedWindowAllowsEmptyReturnedHeaderButRejectsDrift() {
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("返回", "更多信息")),
+            "0xFehling",
+            expectedWindowId = 42,
+            chatInfoVerified = true,
+            chatInfoWindowId = 42,
+        )
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(snapshot(windowId = 43, headers = emptyList()), "0xFehling", chatInfoVerified = true, chatInfoWindowId = 42)
+        }
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(snapshot(headers = emptyList(), leftAvatars = listOf("Alice")), "0xFehling", chatInfoVerified = true, chatInfoWindowId = 42)
+        }
+        assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyPrivateChatWindow(snapshot(headers = listOf("新未核验文本")), "0xFehling", chatInfoVerified = true, chatInfoWindowId = 42)
+        }
+    }
+
+    @Test
+    fun privatePrepareCanUseSingleChatInfoFallbackWithHiddenTitleAndNoAvatar() {
+        var reads = 0
+        var infoCalls = 0
+        val hidden = snapshot(headers = emptyList(), topBar = listOf("返回", "更多信息"), nodes = listOf(holdNode()))
+        val receipt = VoiceChatPrepare.prepare(
+            chat = "0xFehling",
+            isGroup = false,
+            openChat = { _, _ -> 42 },
+            readWindow = { reads++; hidden },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+            chatInfoVerified = { false },
+            chatInfoWindowId = { 42 },
+            chatInfoPreHeaders = { emptySet() },
+            verifyViaChatInfo = { infoCalls++; it == 42 },
+        )
+        assertEquals("0xFehling", receipt.verifiedTitle)
+        assertEquals(1, infoCalls)
+        assertEquals(3, reads)
+    }
+
+    @Test
     fun groupChatInfoRowBucketAlignsSkewedNameOnSameRow() {
         val snap = assembledChatInfo(
             listOf(
