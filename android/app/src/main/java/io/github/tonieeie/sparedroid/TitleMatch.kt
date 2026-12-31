@@ -6,6 +6,7 @@ const val MIN_TITLE_PREFIX = 8
 private val MEMBER_COUNT = Regex("""\s*[(（](\d+)[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
+private val CHAT_INFO_CONTROL_LABELS = setOf("更多信息", "聊天信息", "Chat info", "Chat Info")
 private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "浮窗", "Back", "More", "Chat info", "Chat Info")
 private val UNREAD_BADGE = Regex("^\\d{1,4}\\+?$")
 private val WECHAT_TIME_SEPARATOR = Regex("""^(?:(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日|\d{4}年\d{1,2}月\d{1,2}日)(?:\s+(?:上午|下午|凌晨|晚上))?(?:\s*\d{1,2}:\d{2})?|(?:(?:上午|下午|凌晨|晚上)\s*)?\d{1,2}:\d{2})$""")
@@ -18,6 +19,118 @@ fun normalizeUiText(raw: String?): String = raw.orEmpty()
     .replace('\u00A0', ' ')
     .replace('\u3000', ' ')
     .trim()
+
+/** 微信聊天页右上角「更多信息 / 聊天信息 / Chat info」入口按钮文案（单聊与群聊顶栏定界共用）。 */
+fun isChatInfoControlLabel(raw: String?): Boolean = normalizeUiText(raw) in CHAT_INFO_CONTROL_LABELS
+
+/** 节点纵坐标是否真正落入顶栏标题带，防止紧贴顶栏的上滚消息气泡被吸入 `headerTexts`。 */
+fun isInHeaderBand(centerY: Int, bottom: Int, headerBottom: Int): Boolean =
+    centerY < headerBottom && bottom <= headerBottom + 12
+
+/** 供顶栏定界与聊天标题/头像核验复用的轻量节点投影（纯 JVM 可测）。 */
+data class TopBarCandidateNode(
+    val text: String?,
+    val contentDescription: String?,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    val centerX: Int get() = (left + right) / 2
+    val centerY: Int get() = (top + bottom) / 2
+}
+
+/**
+ * 在顶栏带（`top < 0.15 * screenHeight`）定位右上角「更多信息 / 聊天信息 / Chat info」按钮的底边 `bottom`。
+ * 仅采纳位于顶栏右侧（`centerX > 0.72 * screenWidth`）且 `bottom` 落在有效顶栏纵带内的控件，
+ * 且优先取 `contentDescription` 命中项，避免聊天气泡或信息页居中标题干扰顶栏下界。
+ */
+fun locateChatInfoControlBottom(
+    nodes: List<TopBarCandidateNode>,
+    screenWidth: Int,
+    screenHeight: Int,
+): Int? {
+    if (screenHeight <= 0) return null
+    val topBarLimit = (screenHeight * 0.15).toInt()
+    val minButtonBottom = (screenHeight * 0.05).toInt()
+    val maxBottom = (screenHeight * 0.14).toInt()
+    val minRightCenterX = if (screenWidth > 0) (screenWidth * 0.72).toInt() else Int.MIN_VALUE
+
+    var rightDescBottom: Int? = null
+    var rightTextBottom: Int? = null
+    for (node in nodes) {
+        if (node.top >= topBarLimit || node.bottom <= 0) continue
+        if (node.centerX <= minRightCenterX) continue
+        if (node.bottom !in minButtonBottom..maxBottom) continue
+        val descHit = isChatInfoControlLabel(node.contentDescription)
+        val textHit = isChatInfoControlLabel(node.text)
+        if (descHit) {
+            rightDescBottom = rightDescBottom?.let { minOf(it, node.bottom) } ?: node.bottom
+        } else if (textHit) {
+            rightTextBottom = rightTextBottom?.let { minOf(it, node.bottom) } ?: node.bottom
+        }
+    }
+    return rightDescBottom ?: rightTextBottom
+}
+
+/**
+ * 单层（visible / occluded）聊天顶栏与微信单聊头像兜底核验纯函数。
+ * - 群聊（`expectedGroup == true`）只认顶栏群标题（微信必带人数后缀），绝不走单聊头像兜底；
+ * - 私聊（`expectedGroup == false`）顶栏出现群人数后缀即硬拒；
+ * - 微信私聊顶栏隐藏标题时，用右上角「更多信息 / 聊天信息 / Chat info」按钮真实底边收紧 `headerBottom`，
+ *   仅将真正位于顶栏纵带的非导航/非时间文本纳入 `headerTexts`，隔离紧贴顶栏的上滚消息气泡。
+ */
+fun evaluateTitleMatchTier(
+    nodes: List<TopBarCandidateNode>,
+    chat: String,
+    expectedGroup: Boolean?,
+    isWechat: Boolean,
+    screenWidth: Int,
+    screenHeight: Int,
+): Boolean {
+    if (screenWidth <= 0 || screenHeight <= 0) return false
+    val topBarLimit = (screenHeight * 0.15).toInt()
+    val halfWidth = screenWidth / 2
+    val topBarTexts = mutableListOf<String>()
+    var hit = false
+
+    for (node in nodes) {
+        val txt = normalizeUiText(node.text)
+        val descText = normalizeUiText(node.contentDescription)
+        if (txt.isEmpty() && descText.isEmpty()) continue
+        if (node.top < topBarLimit) {
+            if (txt.isNotEmpty()) topBarTexts.add(txt)
+            if (descText.isNotEmpty() && descText != txt) topBarTexts.add(descText)
+            if (titleNameMatches(txt, chat) || titleNameMatches(descText, chat)) hit = true
+        }
+    }
+
+    if (expectedGroup == true) {
+        return groupHeaderMatches(topBarTexts, chat, requireMemberCount = isWechat)
+    }
+    if (expectedGroup == false && dmHeaderRejectsGroup(topBarTexts)) {
+        return false
+    }
+    if (hit) return true
+    if (!isWechat) return false
+
+    val headerBottom = VoiceChatPrepare.computeHeaderBottom(
+        screenHeight,
+        locateChatInfoControlBottom(nodes, screenWidth, screenHeight),
+    )
+    val headerTexts = mutableListOf<String>()
+    val leftAvatarOwners = mutableListOf<String>()
+    for (node in nodes) {
+        val text = normalizeUiText(node.text)
+        if (text.isNotEmpty() && isInHeaderBand(node.centerY, node.bottom, headerBottom) && !isBenignHeaderNoise(text)) {
+            headerTexts.add(text)
+        }
+        if (node.centerY >= headerBottom && node.centerX < halfWidth) {
+            extractAvatarOwner(node.contentDescription)?.let { leftAvatarOwners.add(it) }
+        }
+    }
+    return dmAvatarsMatchChat(headerTexts, leftAvatarOwners, chat)
+}
 
 fun isFixedNavigationLabel(raw: String?): Boolean = normalizeUiText(raw) in FIXED_NAVIGATION_LABELS
 

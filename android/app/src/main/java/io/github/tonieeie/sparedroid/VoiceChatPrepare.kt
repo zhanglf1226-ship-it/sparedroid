@@ -240,8 +240,9 @@ object VoiceChatPrepare {
     )
 
     /**
-     * 顶栏标题带下沿。默认 `0.11 * 屏高`（Seeker `2670` 约 `293px`），完整覆盖实测微信顶栏；
-     * 「更多信息」图标更高时抬到其 bottom，但绝不低于默认值，也绝不超过 `0.14 * 屏高`，避免吸入消息区。
+     * 顶栏标题带下沿。默认 `0.11 * 屏高`（Seeker `2670` 约 `293px`，`2520` 约 `277px`）；
+     * 若定位到右上角「更多信息 / 聊天信息 / Chat info」图标且其 `bottom` 落在 `[0.05H, 0.14H]` 内，
+     * 直接对齐图标真实底边，避免低于工具栏的上滚消息气泡被吸入 `headerTexts`。
      */
     fun computeHeaderBottom(screenHeight: Int, moreInfoBottom: Int?): Int {
         val defaultBottom = (screenHeight * 0.11).toInt()
