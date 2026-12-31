@@ -121,6 +121,7 @@ class BotAccessibilityService : AccessibilityService() {
     @Volatile private var lastPrivateChatInfoVerified = false
     @Volatile private var lastPrivateChatInfoWindowId = -1
     @Volatile private var lastPrivateChatInfoPreHeaders: Set<String> = emptySet()
+    @Volatile private var lastPrivateChatInfoChat: String? = null
     @Volatile private var lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(
         tapped = false,
         opened = false,
@@ -147,6 +148,8 @@ class BotAccessibilityService : AccessibilityService() {
         allowSearch: Boolean = false,
         allowGroupChatInfoVerify: Boolean = false,
     ): Int {
+        resetPrivateChatInfoVerification()
+        resetGroupChatInfoVerification()
         if (allowGroupChatInfoVerify && expectedGroup == true) {
             val current = appRoots().firstOrNull {
                 it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it)
@@ -181,6 +184,7 @@ class BotAccessibilityService : AccessibilityService() {
                     snap.leftAvatarOwners.all { normalizeUiText(it) == normalizeUiText(chat) }
                 ) {
                     runCatching { verifyOpenedPrivateViaChatInfo(chat) }
+                        .onFailure { resetPrivateChatInfoVerification() }
                 }
             }
         }
@@ -240,7 +244,9 @@ class BotAccessibilityService : AccessibilityService() {
         if (matchedWindowId < 0 && expectedGroup == false) {
             val current = appRoots().firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it) }
             if (current != null && !titleMatches(current, chat, false)) {
-                matchedWindowId = runCatching { verifyOpenedPrivateViaChatInfo(chat) }.getOrDefault(-1)
+                matchedWindowId = runCatching { verifyOpenedPrivateViaChatInfo(chat) }
+                    .onFailure { resetPrivateChatInfoVerification() }
+                    .getOrDefault(-1)
             }
         }
         if (matchedWindowId < 0) {
@@ -313,6 +319,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastPrivateChatInfoVerified = false
         lastPrivateChatInfoWindowId = -1
         lastPrivateChatInfoPreHeaders = emptySet()
+        lastPrivateChatInfoChat = null
     }
 
     private fun privateChatInfoTitleVisible(root: AccessibilityNodeInfo): Boolean {
@@ -345,6 +352,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun verifyOpenedPrivateViaChatInfo(chat: String): Int {
+        resetPrivateChatInfoVerification()
         val root = appRoots().firstOrNull {
             it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it)
         } ?: return -1
@@ -392,6 +400,7 @@ class BotAccessibilityService : AccessibilityService() {
         lastPrivateChatInfoVerified = true
         lastPrivateChatInfoWindowId = back.windowId
         lastPrivateChatInfoPreHeaders = preHeaders
+        lastPrivateChatInfoChat = normalizeUiText(chat)
         return back.windowId
     }
 
@@ -1320,7 +1329,9 @@ class BotAccessibilityService : AccessibilityService() {
                 throw CmdError("target_changed", "发送前聊天窗口编号已变化，已停止，不发送")
             }
             if (!expectedChat.isNullOrEmpty() && !titleMatches(r, expectedChat, expectedGroup)) {
-                if (expectedGroup == false && lastPrivateChatInfoVerified) {
+                if (expectedGroup == false && lastPrivateChatInfoVerified &&
+                    lastPrivateChatInfoChat == normalizeUiText(expectedChat)
+                ) {
                     val (snap, _) = snapshotVoiceWindow(r)
                     VoiceChatPrepare.verifyPrivateChatWindow(
                         snap,
