@@ -616,7 +616,6 @@ object VoiceChatPrepare {
         "查看全部群成员", "View All Group Members",
     )
     private val GROUP_NAME_LABELS = setOf("群聊名称", "Group Name")
-    private val GROUP_NAME_PLACEHOLDERS = setOf("未命名", "未设置", "未填写")
     private val COUNTED_TITLE = Regex("""^(.*?)[\s]*[(（](\d+)[)）]""")
 
     /**
@@ -646,31 +645,20 @@ object VoiceChatPrepare {
             return GroupChatInfoResult(false, "not_group_chat", hasGroupMarker, false, memberCount)
         }
 
-        var anchorConflict = false
-        var anchorMatched = false
-        for (index in texts.indices) {
-            if (texts[index] !in GROUP_NAME_LABELS) continue
-            val nearby = texts.drop(index + 1).take(2)
-            val value = nearby.firstOrNull { candidate ->
-                candidate !in GROUP_NAME_PLACEHOLDERS &&
-                    candidate !in GROUP_NAME_LABELS &&
-                    !isNavigationOrUnreadBadge(candidate) &&
-                    GROUP_INFO_MARKERS.none { marker -> candidate == marker }
-            } ?: continue
-            if (value == cleanExpected || exactGroupHeaderMatches(listOf(value), cleanExpected)) {
-                anchorMatched = true
-            } else {
-                anchorConflict = true
+        val labelIndexes = texts.indices.filter { texts[it] in GROUP_NAME_LABELS }
+        val headerHasLabel = headers.any { it in GROUP_NAME_LABELS }
+        if (labelIndexes.isNotEmpty() || headerHasLabel) {
+            // 有群名标签时，只认紧随其后的那一个值；占位词、其他群名都不能再向后扫或全页撞名。
+            val anchored = labelIndexes.isNotEmpty() && labelIndexes.all { index ->
+                texts.getOrNull(index + 1) == cleanExpected
             }
+            if (!anchored || cleanExpected.isEmpty()) {
+                return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
+            }
+            return GroupChatInfoResult(true, null, true, true, memberCount)
         }
-        if (anchorConflict) {
-            return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
-        }
-        val pageHasExact = all.any { text ->
-            text == cleanExpected || exactGroupHeaderMatches(listOf(text), cleanExpected)
-        }
-        val hasExactGroupName = anchorMatched || pageHasExact
-        if (!hasExactGroupName || cleanExpected.isEmpty()) {
+        val headerMatched = headers.any { exactGroupHeaderMatches(listOf(it), cleanExpected) }
+        if (!headerMatched || cleanExpected.isEmpty()) {
             return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
         }
         return GroupChatInfoResult(true, null, true, true, memberCount)
@@ -691,11 +679,18 @@ object VoiceChatPrepare {
         }
     }
 
+    private val WECHAT_TIME_SEPARATOR = Regex(
+        """^(?:""" +
+            """(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|""" +
+            """\d{1,2}月\d{1,2}日|\d{4}年\d{1,2}月\d{1,2}日)""" +
+            """(?:\s+(?:上午|下午|凌晨|晚上))?(?:\s*\d{1,2}:\d{2})?""" +
+            """|(?:(?:上午|下午|凌晨|晚上)\s*)?\d{1,2}:\d{2}""" +
+            """)$"""
+    )
+
     private fun isIgnorableReturnedHeader(text: String): Boolean {
         if (text.isEmpty() || isNavigationOrUnreadBadge(text)) return true
-        // 微信隐藏顶栏时，标题带里可能只剩 11 字时间分隔，不能把它当成冲突群名。
-        if (text.length == 11 && text.none { it == '(' || it == '（' }) return true
-        return false
+        return WECHAT_TIME_SEPARATOR.matches(text)
     }
 
     /**
@@ -734,8 +729,7 @@ object VoiceChatPrepare {
             val conflict = snapshot.headerTexts.map(::normalizeUiText).any { text ->
                 !isIgnorableReturnedHeader(text) &&
                     text != cleanChat &&
-                    !exactGroupHeaderMatches(listOf(text), cleanChat) &&
-                    (COUNTED_TITLE.containsMatchIn(text) || text.length != 11)
+                    !exactGroupHeaderMatches(listOf(text), cleanChat)
             }
             if (conflict) {
                 throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现冲突标题，已中止")

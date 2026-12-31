@@ -235,22 +235,27 @@ class BotAccessibilityService : AccessibilityService() {
     private fun collectGroupChatInfo(root: AccessibilityNodeInfo): VoiceChatPrepare.GroupChatInfoSnapshot {
         val m = resources.displayMetrics
         val headerBottom = VoiceChatPrepare.computeHeaderBottom(m.heightPixels, locateMoreInfoBottom(root, (m.heightPixels * 0.15).toInt()))
-        data class Item(val top: Int, val left: Int, val text: String, val header: Boolean, val visible: Boolean)
+        data class Item(val top: Int, val left: Int, val bottom: Int, val right: Int, val text: String, val header: Boolean)
         val items = mutableListOf<Item>()
+        val seen = mutableSetOf<String>()
         val r = Rect()
         TreeDumper.walk(root) { n ->
             if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r)) return@walk
-            val visible = n.isVisibleToUser
             val txt = normalizeUiText(n.text?.toString())
             val desc = normalizeUiText(n.contentDescription?.toString())
             val header = r.centerY() < headerBottom
-            if (txt.isNotEmpty()) items.add(Item(r.top, r.left, txt, header, visible))
-            if (desc.isNotEmpty() && desc != txt) items.add(Item(r.top, r.left, desc, header, visible))
+            fun add(text: String) {
+                if (text.isEmpty()) return
+                val key = "$text|${r.top}|${r.left}|${r.bottom}|${r.right}"
+                if (!seen.add(key)) return
+                items.add(Item(r.top, r.left, r.bottom, r.right, text, header))
+            }
+            add(txt)
+            if (desc != txt) add(desc)
         }
-        val chosen = items.filter { it.visible }.ifEmpty { items }
-        val ordered = chosen.sortedWith(compareBy<Item> { it.top }.thenBy { it.left })
+        val ordered = items.sortedWith(compareBy<Item> { it.top }.thenBy { it.left })
         return VoiceChatPrepare.GroupChatInfoSnapshot(
             packageName = root.packageName?.toString().orEmpty(),
             texts = ordered.map { it.text },
