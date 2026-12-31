@@ -1116,7 +1116,8 @@ class BotAccessibilityService : AccessibilityService() {
             if (openedWin < 0 && expectedGroup == false) {
                 val current = appRoots().firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it) }
                 if (current != null && !titleMatches(current, chat, false)) {
-                    val verified = runCatching { verifyOpenedPrivateViaChatInfo(chat) }.getOrDefault(-1)
+                    val verified = runCatching { verifyOpenedPrivateViaChatInfo(chat) }
+                        .onFailure { resetPrivateChatInfoVerification() }.getOrDefault(-1)
                     if (verified >= 0) return verified
                 }
             }
@@ -1238,7 +1239,8 @@ class BotAccessibilityService : AccessibilityService() {
                         allowGroupChatInfoVerify = isGroup,
                     )
                 },
-                chatInfoVerified = { if (isGroup) lastGroupChatInfoVerified else lastPrivateChatInfoVerified },
+                chatInfoVerified = { if (isGroup) lastGroupChatInfoVerified else
+                    lastPrivateChatInfoVerified && lastPrivateChatInfoChat == normalizeUiText(chat) },
                 chatInfoWindowId = { if (isGroup) lastGroupChatInfoWindowId.takeIf { it >= 0 } else lastPrivateChatInfoWindowId.takeIf { it >= 0 } },
                 chatInfoPreHeaders = { if (isGroup) lastGroupChatInfoPreHeaders else lastPrivateChatInfoPreHeaders },
                 verifyViaChatInfo = { expectedWindowId ->
