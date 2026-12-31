@@ -48,6 +48,29 @@ class GroupChatMatchTest {
         assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) 消息免打扰", "其他群(8)"), "盈峰AI投研实习"))
     }
 
+    @Test fun nonConflictingExtraHeaderNeverWidensExactGroupFastPath() {
+        val headers = listOf("某个七字界面文本", "盈峰AI投研实习(4)")
+        assertFalse(exactGroupHeaderMatches(headers, "盈峰AI投研实习"))
+        assertFalse(
+            VoiceChatPrepare.hasConflictingGroupHeader(
+                headerTexts = headers,
+                topBarTexts = headers,
+                expectedChat = "盈峰AI投研实习",
+            )
+        )
+    }
+
+    @Test fun otherCountedGroupRemainsAConflict() {
+        val headers = listOf("其他群(5)", "盈峰AI投研实习(4)")
+        assertTrue(
+            VoiceChatPrepare.hasConflictingGroupHeader(
+                headerTexts = headers,
+                topBarTexts = headers,
+                expectedChat = "盈峰AI投研实习",
+            )
+        )
+    }
+
     @Test fun privateTitleMatchersStayUnchangedForDirectChat() {
         assertTrue(titleNameMatches("盈峰AI投研实习", "盈峰AI投研实习"))
         assertTrue(titleNameMatches("盈峰AI投研实习(6)", "盈峰AI投研实习"))

@@ -144,6 +144,31 @@ class BotAccessibilityService : AccessibilityService() {
         allowSearch: Boolean = false,
         allowGroupChatInfoVerify: Boolean = false,
     ): Int {
+        if (allowGroupChatInfoVerify && expectedGroup == true) {
+            val current = appRoots().firstOrNull {
+                it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it)
+            }
+            if (current != null) {
+                val (snap, _) = snapshotVoiceWindow(current)
+                if (VoiceChatPrepare.isGroupChatFastPathReady(snap, chat, composerReady = true)) {
+                    return current.windowId
+                }
+                if (VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                        snapshot = snap,
+                        expectedChat = chat,
+                        composerReady = true,
+                        titleMatched = titleMatches(current, chat, expectedGroup),
+                    )
+                ) {
+                    try {
+                        val verified = verifyOpenedGroupViaChatInfo(chat)
+                        if (verified >= 0) return verified
+                    } catch (_: CmdError) {
+                        resetGroupChatInfoVerification()
+                    }
+                }
+            }
+        }
         val entry = (if (app.isNotEmpty()) ChatRegistry.get(chat, app, expectedGroup)
                      else ChatRegistry.get(chat, WEWORK_PACKAGE, expectedGroup)
                          ?: ChatRegistry.get(chat, null, expectedGroup))
@@ -182,7 +207,16 @@ class BotAccessibilityService : AccessibilityService() {
                 }
             }
             matchedWindowId = waitFor(if (attempt == 0) 4_000 else 3_000) {
-                appRoots().firstOrNull { titleMatches(it, chat, expectedGroup) && isChatComposerReady(it) }?.windowId
+                appRoots().firstOrNull {
+                    val ready = isChatComposerReady(it)
+                    if (!ready) return@firstOrNull false
+                    if (allowGroupChatInfoVerify && expectedGroup == true) {
+                        val (snap, _) = snapshotVoiceWindow(it)
+                        VoiceChatPrepare.isGroupChatFastPathReady(snap, chat, composerReady = true)
+                    } else {
+                        titleMatches(it, chat, expectedGroup)
+                    }
+                }?.windowId
             } ?: -1
         }
         if (matchedWindowId < 0 && allowGroupChatInfoVerify && expectedGroup == true) {
@@ -251,6 +285,12 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
         return hit
+    }
+
+    private fun resetGroupChatInfoVerification() {
+        lastGroupChatInfoVerified = false
+        lastGroupChatInfoWindowId = -1
+        lastGroupChatInfoPreHeaders = emptySet()
     }
 
     private fun currentWechatRoot(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -416,6 +456,7 @@ class BotAccessibilityService : AccessibilityService() {
         targetPkg: String,
         chat: String? = null,
         expectedGroup: Boolean? = null,
+        allowGroupChatInfoVerify: Boolean = false,
     ): Pair<AccessibilityNodeInfo, VoiceChatPrepare.LaunchWindowState>? {
         data class RawEntry(
             val root: AccessibilityNodeInfo,
@@ -475,7 +516,12 @@ class BotAccessibilityService : AccessibilityService() {
             val r = entry.root
             val (visibleTexts, onScreenTexts) = countTextNodes(r)
             val composerReady = isChatComposerReady(r)
-            val targetReady = !chat.isNullOrEmpty() && composerReady && titleMatches(r, chat, expectedGroup)
+            val targetReady = !chat.isNullOrEmpty() && composerReady && if (allowGroupChatInfoVerify && expectedGroup == true) {
+                val (snap, _) = snapshotVoiceWindow(r)
+                VoiceChatPrepare.isGroupChatFastPathReady(snap, chat, composerReady = true)
+            } else {
+                titleMatches(r, chat, expectedGroup)
+            }
             val onHome = isOnWechatHomeScreen(r)
             val interactive = composerReady || onHome || findSearchEntry(r) != null
             VoiceChatPrepare.WindowCandidate(
@@ -501,8 +547,9 @@ class BotAccessibilityService : AccessibilityService() {
         targetPkg: String,
         chat: String? = null,
         expectedGroup: Boolean? = null,
+        allowGroupChatInfoVerify: Boolean = false,
     ): AccessibilityNodeInfo? =
-        selectForegroundTargetWindow(targetPkg, chat, expectedGroup)?.first
+        selectForegroundTargetWindow(targetPkg, chat, expectedGroup, allowGroupChatInfoVerify)?.first
 
     /**
      * 脱敏窗口诊断摘要（仅包含窗口总数、包名集合与各窗口类型/焦点/节点数，绝不包含任何聊天正文、联系人名或凭据）。
@@ -809,7 +856,12 @@ class BotAccessibilityService : AccessibilityService() {
                 },
                 fallbackLaunch = { launchPackageToForeground(targetPkg, usePendingIntent = true) },
                 readForegroundState = {
-                    selectForegroundTargetWindow(targetPkg, chat, expectedGroup)?.second
+                    selectForegroundTargetWindow(
+                        targetPkg,
+                        chat,
+                        expectedGroup,
+                        allowGroupChatInfoVerify,
+                    )?.second
                 },
                 waitForReady = { timeoutMs, probe -> waitFor(timeoutMs) { probe() } },
             )
@@ -817,6 +869,29 @@ class BotAccessibilityService : AccessibilityService() {
         val readyState = bringTargetToForeground()
         if (readyState.isTargetChatReady) {
             return readyState.windowId
+        }
+        if (allowGroupChatInfoVerify && expectedGroup == true) {
+            val current = appRoots().firstOrNull {
+                it.packageName?.toString() == targetPkg &&
+                    isChatComposerReady(it)
+            }
+            if (current != null) {
+                val (snap, _) = snapshotVoiceWindow(current)
+                if (VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                        snapshot = snap,
+                        expectedChat = chat,
+                        composerReady = true,
+                        titleMatched = titleMatches(current, chat, expectedGroup),
+                    )
+                ) {
+                    try {
+                        val verified = verifyOpenedGroupViaChatInfo(chat)
+                        if (verified >= 0) return verified
+                    } catch (_: CmdError) {
+                        resetGroupChatInfoVerification()
+                    }
+                }
+            }
         }
 
         // Brief settle if LauncherUI just appeared so bottom tabs finish laying out before any BACK press.
@@ -826,7 +901,9 @@ class BotAccessibilityService : AccessibilityService() {
 
         // Step back up to 3 levels to return to the home chat list if we landed in another screen.
         repeat(3) {
-            val curSelected = waitFor(1_500) { selectForegroundTargetWindow(targetPkg, chat, expectedGroup) }
+            val curSelected = waitFor(1_500) {
+                selectForegroundTargetWindow(targetPkg, chat, expectedGroup, allowGroupChatInfoVerify)
+            }
             if (curSelected == null) {
                 // If an earlier BACK exited WeChat back to launcher, bring WeChat back cleanly.
                 val recovered = bringTargetToForeground()
@@ -845,10 +922,14 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // Ensure WeChat is actively in foreground on the home chat list (recover once if BACK exited it).
-        val homeRootInitial = waitFor(2_500) { foregroundAppRoot(targetPkg, chat, expectedGroup) } ?: run {
+        val homeRootInitial = waitFor(2_500) {
+            foregroundAppRoot(targetPkg, chat, expectedGroup, allowGroupChatInfoVerify)
+        } ?: run {
             val recovered = bringTargetToForeground()
             if (recovered.isTargetChatReady) return recovered.windowId
-            waitFor(2_500) { foregroundAppRoot(targetPkg, chat, expectedGroup) }
+            waitFor(2_500) {
+                foregroundAppRoot(targetPkg, chat, expectedGroup, allowGroupChatInfoVerify)
+            }
         }
 
         // Ensure the "微信" (Chats) tab is selected on home.
@@ -897,8 +978,13 @@ class BotAccessibilityService : AccessibilityService() {
             val openedWin = waitFor(4_500) {
                 appRoots().firstOrNull {
                     it.packageName?.toString() == targetPkg &&
-                        titleMatches(it, chat, expectedGroup) &&
-                        isChatComposerReady(it)
+                        isChatComposerReady(it) &&
+                        if (allowGroupChatInfoVerify && expectedGroup == true) {
+                            val (snap, _) = snapshotVoiceWindow(it)
+                            VoiceChatPrepare.isGroupChatFastPathReady(snap, chat, composerReady = true)
+                        } else {
+                            titleMatches(it, chat, expectedGroup)
+                        }
                 }?.windowId
             } ?: -1
             if (openedWin < 0 && allowGroupChatInfoVerify && expectedGroup == true) {
@@ -914,7 +1000,9 @@ class BotAccessibilityService : AccessibilityService() {
         }
 
         // First try an exact, unambiguous match on the visible home chat list.
-        val homeNow = waitFor(3_000) { foregroundAppRoot(targetPkg, chat, expectedGroup) }
+        val homeNow = waitFor(3_000) {
+            foregroundAppRoot(targetPkg, chat, expectedGroup, allowGroupChatInfoVerify)
+        }
             ?: run {
                 android.util.Log.i("SpareDroidVoice", "openChatViaLauncherSearch homeNow=null ${voiceWindowDiagnostics()}")
                 throw CmdError("not_target_app", "目标聊天应用未在前台：$targetPkg，${voiceWindowDiagnostics()}")

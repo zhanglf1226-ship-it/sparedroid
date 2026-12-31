@@ -1430,6 +1430,83 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun groupVoiceExtraNonConflictingHeaderRequiresChatInfoVerification() {
+        val headers = listOf("某个七字界面文本", "盈峰AI投研实习(4)")
+        val snap = groupSnapshot(headers = headers)
+        assertFalse(exactGroupHeaderMatches(headers, groupChat))
+        assertFalse(
+            VoiceChatPrepare.isGroupChatFastPathReady(
+                snapshot = snap,
+                expectedChat = groupChat,
+                composerReady = true,
+            )
+        )
+        assertTrue(
+            VoiceChatPrepare.isGroupChatFastPathReady(
+                snapshot = groupSnapshot(headers = listOf("盈峰AI投研实习(4)")),
+                expectedChat = groupChat,
+                composerReady = true,
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.isGroupChatFastPathReady(
+                snapshot = groupSnapshot(headers = listOf("盈峰AI投研实习(4)")),
+                expectedChat = groupChat,
+                composerReady = false,
+            )
+        )
+        assertTrue(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = snap,
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = true,
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = snap,
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = false,
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = groupSnapshot(headers = listOf("其他群(5)", "盈峰AI投研实习(4)")),
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = true,
+            )
+        )
+        val direct = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(snap, expectedChat = groupChat, expectedWindowId = 42)
+        }
+        assertEquals("confirm_mismatch", direct.code)
+
+        VoiceChatPrepare.verifyGroupChatWindow(
+            snap,
+            expectedChat = groupChat,
+            verifiedViaChatInfo = true,
+            verifiedWindowId = 42,
+            verifiedPreHeaders = headers.toSet(),
+        )
+        val receipt = VoiceChatPrepare.prepare(
+            chat = groupChat,
+            isGroup = true,
+            openChat = { _, _ -> 42 },
+            readWindow = { snap },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+            chatInfoVerified = { true },
+            chatInfoWindowId = { 42 },
+            chatInfoPreHeaders = { headers.toSet() },
+        )
+        assertEquals(groupChat, receipt.verifiedTitle)
+    }
+
+    @Test
     fun groupVoiceNeverFallsBackToAvatarsWhenTitleHidden() {
         val err = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyGroupChatWindow(

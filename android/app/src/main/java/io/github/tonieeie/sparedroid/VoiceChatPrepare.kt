@@ -477,6 +477,24 @@ object VoiceChatPrepare {
         screenWidth: Int = 0,
     ): Boolean = hasEditable || findVoiceHoldNode(nodes, screenHeight, screenWidth) != null
 
+    /** 群聊打开快路径只接受已就绪输入栏和严格的完整顶栏群名证据。 */
+    fun isGroupChatFastPathReady(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        composerReady: Boolean,
+    ): Boolean = composerReady && exactGroupHeaderMatches(snapshot.headerTexts, expectedChat)
+
+    /** 已停留窗口的群聊预检只有在宽松标题命中且无其他群冲突时才可尝试聊天信息页。 */
+    fun shouldVerifyGroupChatInfoFromPrecheck(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        composerReady: Boolean,
+        titleMatched: Boolean,
+    ): Boolean = composerReady &&
+        !exactGroupHeaderMatches(snapshot.headerTexts, expectedChat) &&
+        titleMatched &&
+        !hasConflictingGroupHeader(snapshot.headerTexts, snapshot.topBarTexts, expectedChat)
+
     /**
      * 发送文字前的自动态切回：若当前无输入框但底栏处于「按住 说话」态，
      * 自动点击左下角「切换到键盘」并轮询等待最多 [timeoutMs] 重新获取输入框。
@@ -939,6 +957,11 @@ object VoiceChatPrepare {
                 throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现其他群标题，已中止")
             }
             val normalizedPre = verifiedPreHeaders.map(::normalizeUiText).filter { it.isNotEmpty() }.toSet()
+            val normalizedHeaders = snapshot.headerTexts.map(::normalizeUiText)
+                .filter { it.isNotEmpty() }
+            if (normalizedHeaders.any { !isIgnorableReturnedHeader(it) && it !in normalizedPre }) {
+                throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现未核验文本，已中止")
+            }
             val conflict = snapshot.headerTexts.map(::normalizeUiText).any { text ->
                 text.isNotEmpty() &&
                     !isIgnorableReturnedHeader(text) &&
