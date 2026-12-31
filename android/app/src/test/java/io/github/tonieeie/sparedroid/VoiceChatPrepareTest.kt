@@ -1446,6 +1446,83 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun groupVoiceAcceptsFixedStatusSuffixAndSpacedMemberCount() {
+        for (title in listOf("盈峰AI投研实习(6) 消息免打扰", "盈峰AI投研实习 (6), 已置顶")) {
+            val receipt = prepareGroup(groupSnapshot(headers = listOf(title)))
+            assertEquals(groupChat, receipt.verifiedTitle)
+            assertTrue(receipt.isGroup)
+        }
+        val split = prepareGroup(groupSnapshot(headers = listOf("盈峰AI投研实习", "(6) 消息免打扰")))
+        assertEquals(groupChat, split.verifiedTitle)
+        assertTrue(split.isGroup)
+    }
+
+    @Test
+    fun groupVoiceRejectsNonWhitelistStatusTail() {
+        for (headers in listOf(listOf("盈峰AI投研实习(6) 二群"), listOf("盈峰AI投研实习(6) 测试"))) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyGroupChatWindow(
+                    groupSnapshot(headers = headers),
+                    expectedChat = groupChat,
+                    expectedWindowId = 42,
+                )
+            }
+            assertEquals("confirm_mismatch", err.code)
+        }
+    }
+
+    @Test
+    fun groupVoiceRejectsOneMemberBareStatusAndOtherGroup() {
+        for (headers in listOf(
+            listOf("盈峰AI投研实习(1) 消息免打扰"),
+            listOf("盈峰AI投研实习 消息免打扰"),
+            listOf("其他群(6) 消息免打扰"),
+        )) {
+            val err = assertThrows(CmdError::class.java) {
+                VoiceChatPrepare.verifyGroupChatWindow(
+                    groupSnapshot(headers = headers),
+                    expectedChat = groupChat,
+                    expectedWindowId = 42,
+                )
+            }
+            assertTrue(err.code == "confirm_mismatch" || err.code == "not_group_chat")
+        }
+    }
+
+    @Test
+    fun summarizeHeaderShapeIsZeroPiiAndFlagsMatch() {
+        val shape = VoiceChatPrepare.summarizeHeaderShape(
+            headerTexts = listOf("盈峰AI投研实习(6) 消息免打扰"),
+            topBarTexts = listOf("盈峰AI投研实习(6) 消息免打扰", "返回"),
+            expectedChat = groupChat,
+        )
+        assertEquals(
+            "hdr_lens=17|hdr_exact=0|hdr_prefix=1|hdr_contains=1|hdr_mc=1|hdr_only_mc=0|hdr_mc_tail=1|hdr_ellip=0|top_contains=1|top_mc=1",
+            shape,
+        )
+        assertFalse(shape.contains(groupChat))
+        assertFalse(shape.any { it in '\u4e00'..'\u9fff' })
+        assertTrue(shape.all { it.isLetterOrDigit() || it in "_,:=|" })
+        val hidden = VoiceChatPrepare.summarizeHeaderShape(
+            headerTexts = listOf("(6)"),
+            topBarTexts = listOf("(6)", "更多信息"),
+            expectedChat = groupChat,
+        )
+        assertEquals(
+            "hdr_lens=3|hdr_exact=0|hdr_prefix=0|hdr_contains=0|hdr_mc=1|hdr_only_mc=1|hdr_mc_tail=0|hdr_ellip=0|top_contains=0|top_mc=1",
+            hidden,
+        )
+        val truncated = VoiceChatPrepare.summarizeHeaderShape(
+            headerTexts = listOf("盈峰AI…"),
+            topBarTexts = listOf("盈峰AI…"),
+            expectedChat = groupChat,
+        )
+        assertTrue(truncated.contains("hdr_ellip=1"))
+        assertTrue(truncated.contains("hdr_contains=0"))
+        assertFalse(truncated.any { it in '\u4e00'..'\u9fff' })
+    }
+
+    @Test
     fun privateVoiceStillRejectsGroupHeaderAfterGroupSupport() {
         val err = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(

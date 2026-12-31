@@ -556,6 +556,45 @@ object VoiceChatPrepare {
         throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")
     }
 
+    private val HEADER_SHAPE_COUNT = Regex("""[(（](\d+)[)）]""")
+    private val HEADER_SHAPE_ONLY_COUNT = Regex("""^[(（](\d+)[)）]$""")
+
+    /**
+     * 标题带结构摘要。只输出长度和 0/1 标志，不输出任何标题原文。
+     */
+    fun summarizeHeaderShape(
+        headerTexts: List<String>,
+        topBarTexts: List<String>,
+        expectedChat: String,
+    ): String {
+        val cleanChat = normalizeUiText(expectedChat)
+        val headers = headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+        val tops = topBarTexts.map(::normalizeUiText).filter { it.isNotEmpty() }
+        fun countAtLeastTwo(text: String): Boolean =
+            HEADER_SHAPE_COUNT.findAll(text).any { (it.groupValues[1].toIntOrNull() ?: 0) >= 2 }
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val lens = if (headers.isEmpty()) "none" else headers.take(3).joinToString(",") { it.length.toString() }
+        val exact = cleanChat.isNotEmpty() && headers.any { it == cleanChat }
+        val prefix = cleanChat.isNotEmpty() && headers.any { it.startsWith(cleanChat) }
+        val contains = cleanChat.isNotEmpty() && headers.any { it.contains(cleanChat) }
+        val member = headers.any(::countAtLeastTwo)
+        val onlyMember = headers.any { text ->
+            val match = HEADER_SHAPE_ONLY_COUNT.matchEntire(text) ?: return@any false
+            (match.groupValues[1].toIntOrNull() ?: 0) >= 2
+        }
+        val memberTail = headers.any { text ->
+            HEADER_SHAPE_COUNT.findAll(text).any { match ->
+                (match.groupValues[1].toIntOrNull() ?: 0) >= 2 && match.range.last < text.lastIndex
+            }
+        }
+        val ellipsis = headers.any { it.contains("...") || it.contains("…") }
+        val topContains = cleanChat.isNotEmpty() && tops.any { it.contains(cleanChat) }
+        val topMember = tops.any(::countAtLeastTwo)
+        return "hdr_lens=$lens|hdr_exact=${flag(exact)}|hdr_prefix=${flag(prefix)}|hdr_contains=${flag(contains)}" +
+            "|hdr_mc=${flag(member)}|hdr_only_mc=${flag(onlyMember)}|hdr_mc_tail=${flag(memberTail)}|hdr_ellip=${flag(ellipsis)}" +
+            "|top_contains=${flag(topContains)}|top_mc=${flag(topMember)}"
+    }
+
     /**
      * 群聊语音定窗核验。仅当命令显式 `is_group=true` 时调用。
      * 标题带必须精确等于目标群名，并带 N>=2 的人数后缀；不走截短前缀，也不走头像兜底。
