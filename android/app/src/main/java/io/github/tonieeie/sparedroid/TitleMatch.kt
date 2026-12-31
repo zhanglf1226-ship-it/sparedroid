@@ -8,6 +8,7 @@ private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
 private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "浮窗", "Back", "More", "Chat info", "Chat Info")
 private val UNREAD_BADGE = Regex("^\\d{1,4}\\+?$")
+private val WECHAT_TIME_SEPARATOR = Regex("""^(?:(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日|\d{4}年\d{1,2}月\d{1,2}日)(?:\s+(?:上午|下午|凌晨|晚上))?(?:\s*\d{1,2}:\d{2})?|(?:(?:上午|下午|凌晨|晚上)\s*)?\d{1,2}:\d{2})$""")
 
 fun normalizeUiText(raw: String?): String = raw.orEmpty()
     .replace("\u200B", "")
@@ -23,6 +24,13 @@ fun isFixedNavigationLabel(raw: String?): Boolean = normalizeUiText(raw) in FIXE
 fun isNavigationOrUnreadBadge(raw: String?): Boolean {
     val text = normalizeUiText(raw)
     return text in FIXED_NAVIGATION_LABELS || UNREAD_BADGE.matches(text)
+}
+
+fun isWechatTimeSeparator(raw: String?): Boolean = WECHAT_TIME_SEPARATOR.matches(normalizeUiText(raw))
+
+fun isBenignHeaderNoise(raw: String?): Boolean {
+    val text = normalizeUiText(raw)
+    return text.isEmpty() || isNavigationOrUnreadBadge(text) || isWechatTimeSeparator(text)
 }
 
 /** 标题末尾是否带有群人数后缀（如 "(8)" 或 "（12）"，且人数 >= 2）。 */
@@ -144,7 +152,7 @@ private fun groupHeaderTitleHit(title: String, chat: String): Boolean {
 fun exactGroupHeaderMatches(headerTexts: List<String>, chat: String): Boolean {
     val cleanChat = normalizeUiText(chat)
     if (cleanChat.isEmpty()) return false
-    val cleaned = headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+    val cleaned = headerTexts.map(::normalizeUiText).filterNot(::isBenignHeaderNoise)
     if (cleaned.isEmpty()) return false
     var sawExactName = false
     var sawExactCounted = false

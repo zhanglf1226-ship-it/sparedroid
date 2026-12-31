@@ -71,6 +71,19 @@ class GroupChatMatchTest {
         )
     }
 
+    @Test fun benignWechatTimeSeparatorsDoNotWidenOrBreakExactGroupMatch() {
+        assertTrue(exactGroupHeaderMatches(listOf("16:37", "test666(3)"), "test666"))
+        assertTrue(exactGroupHeaderMatches(listOf("昨天 14:40", "盈峰AI投研实习(4)"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("16:37"), "test666"))
+        assertFalse(exactGroupHeaderMatches(listOf("其他联系人", "test666(3)"), "test666"))
+        assertFalse(exactGroupHeaderMatches(listOf("其他群(5)", "test666(3)"), "test666"))
+        assertTrue(
+            VoiceChatPrepare.hasConflictingGroupHeader(
+                listOf("其他群(5)", "test666(3)"), listOf("其他群(5)", "test666(3)"), "test666"
+            )
+        )
+    }
+
     @Test fun privateTitleMatchersStayUnchangedForDirectChat() {
         assertTrue(titleNameMatches("盈峰AI投研实习", "盈峰AI投研实习"))
         assertTrue(titleNameMatches("盈峰AI投研实习(6)", "盈峰AI投研实习"))

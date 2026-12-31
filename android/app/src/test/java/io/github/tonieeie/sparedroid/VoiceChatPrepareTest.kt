@@ -1227,10 +1227,10 @@ class VoiceChatPrepareTest {
     @Test
     fun computeHeaderBottomKeepsDefaultFloorAndCapsBeforeMessageArea() {
         assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, null))
-        assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, 190))
+        assertEquals(190, VoiceChatPrepare.computeHeaderBottom(2670, 190))
         assertEquals(320, VoiceChatPrepare.computeHeaderBottom(2670, 320))
-        assertEquals(373, VoiceChatPrepare.computeHeaderBottom(2670, 600))
-        assertEquals((2670 * 0.14).toInt(), VoiceChatPrepare.computeHeaderBottom(2670, 600))
+        assertEquals(293, VoiceChatPrepare.computeHeaderBottom(2670, 600))
+        assertTrue(VoiceChatPrepare.computeHeaderBottom(2520, 254) <= 258)
     }
 
     @Test
@@ -1386,6 +1386,63 @@ class VoiceChatPrepareTest {
         waitForHold = { _, probe -> probe() },
         nowMs = { 1_798_650_000_000L },
     )
+
+    @Test
+    fun groupFastPathTransientMismatchCanUpgradeToChatInfoOnce() {
+        val transient = groupSnapshot(headers = listOf("顶部过渡文本", "盈峰AI投研实习(4)"))
+        val settled = groupSnapshot(headers = listOf("盈峰AI投研实习(4)"))
+        var reads = 0
+        var infoCalls = 0
+        val receipt = VoiceChatPrepare.prepare(
+            chat = groupChat,
+            isGroup = true,
+            openChat = { _, _ -> 42 },
+            readWindow = { if (reads++ == 0) transient else settled },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+            chatInfoVerified = { false },
+            chatInfoWindowId = { 42 },
+            chatInfoPreHeaders = { setOf("盈峰AI投研实习(4)") },
+            verifyViaChatInfo = { infoCalls++; it == 42 },
+            groupInfoReturnDelay = {},
+        )
+        assertEquals(groupChat, receipt.verifiedTitle)
+        assertEquals(1, infoCalls)
+    }
+
+    @Test
+    fun groupFastPathTransientUpgradeRejectsConflictAndFailedInfo() {
+        var conflictCalls = 0
+        val conflict = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = groupChat,
+                isGroup = true,
+                openChat = { _, _ -> 42 },
+                readWindow = { groupSnapshot(headers = listOf("其他群(5)", "盈峰AI投研实习(4)")) },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_650_000_000L },
+                verifyViaChatInfo = { conflictCalls++; true },
+            )
+        }
+        assertEquals("confirm_mismatch", conflict.code)
+        assertEquals(0, conflictCalls)
+
+        val failed = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.prepare(
+                chat = groupChat,
+                isGroup = true,
+                openChat = { _, _ -> 42 },
+                readWindow = { groupSnapshot(headers = listOf("顶部过渡文本", "盈峰AI投研实习(4)")) },
+                clickNode = { true },
+                waitForHold = { _, probe -> probe() },
+                nowMs = { 1_798_650_000_000L },
+                verifyViaChatInfo = { false },
+            )
+        }
+        assertEquals("confirm_mismatch", failed.code)
+    }
 
     @Test
     fun groupVoiceAcceptsExactHalfwidthAndFullwidthMemberCount() {

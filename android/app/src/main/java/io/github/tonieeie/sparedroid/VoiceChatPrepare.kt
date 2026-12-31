@@ -246,8 +246,9 @@ object VoiceChatPrepare {
     fun computeHeaderBottom(screenHeight: Int, moreInfoBottom: Int?): Int {
         val defaultBottom = (screenHeight * 0.11).toInt()
         val maxBottom = (screenHeight * 0.14).toInt()
-        if (moreInfoBottom != null && moreInfoBottom > 0) {
-            return maxOf(defaultBottom, moreInfoBottom).coerceAtMost(maxBottom)
+        val minButtonBottom = (screenHeight * 0.05).toInt()
+        if (moreInfoBottom != null && moreInfoBottom in minButtonBottom..maxBottom) {
+            return moreInfoBottom
         }
         return defaultBottom
     }
@@ -267,11 +268,11 @@ object VoiceChatPrepare {
         visibleAvatars: List<String>,
         occludedAvatars: List<String>,
     ): SnapshotEvidence {
-        val visSubstantive = visibleHeaders.filterNot { isNavigationOrUnreadBadge(it) }
+        val visSubstantive = visibleHeaders.filterNot(::isBenignHeaderNoise)
         val headerTexts = if (visSubstantive.isNotEmpty()) {
             visSubstantive.distinct()
         } else {
-            occludedHeaders.filterNot { isNavigationOrUnreadBadge(it) }.distinct()
+            occludedHeaders.filterNot(::isBenignHeaderNoise).distinct()
         }
         val topBarTexts = (visibleTopBarTexts + occludedTopBarTexts).distinct()
         val leftAvatarOwners = if (visibleAvatars.isNotEmpty()) {
@@ -910,19 +911,7 @@ object VoiceChatPrepare {
         }
     }
 
-    private val WECHAT_TIME_SEPARATOR = Regex(
-        """^(?:""" +
-            """(?:昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|""" +
-            """\d{1,2}月\d{1,2}日|\d{4}年\d{1,2}月\d{1,2}日)""" +
-            """(?:\s+(?:上午|下午|凌晨|晚上))?(?:\s*\d{1,2}:\d{2})?""" +
-            """|(?:(?:上午|下午|凌晨|晚上)\s*)?\d{1,2}:\d{2}""" +
-            """)$"""
-    )
-
-    private fun isIgnorableReturnedHeader(text: String): Boolean {
-        if (text.isEmpty() || isNavigationOrUnreadBadge(text)) return true
-        return WECHAT_TIME_SEPARATOR.matches(text)
-    }
+    private fun isIgnorableReturnedHeader(text: String): Boolean = isBenignHeaderNoise(text)
 
     /** 聊天信息页返回后的安全稳定态判定，严格复用群冲突和已核验顶栏证据。 */
     fun isSettledGroupChatInfoReturn(
@@ -1095,14 +1084,15 @@ object VoiceChatPrepare {
         groupInfoReturnRetryCount: Int = DEFAULT_GROUP_INFO_RETURN_RETRY_COUNT,
         groupInfoReturnRetryDelayMs: Long = DEFAULT_GROUP_INFO_RETURN_RETRY_DELAY_MS,
         groupInfoReturnDelay: (Long) -> Unit = { Thread.sleep(it) },
+        verifyViaChatInfo: ((Int) -> Boolean)? = null,
     ): PreparedVoiceReceipt {
         validateCommandArgs(chat = chat, app = app, isGroup = isGroup)
         val cleanChat = chat.trim()
         val cleanApp = app.trim().ifEmpty { WECHAT_PACKAGE }
         val openedWindowId = openChat(cleanChat, cleanApp)
-        val viaChatInfo = isGroup && chatInfoVerified()
-        val lockedWindowId = if (viaChatInfo) chatInfoWindowId() else openedWindowId
-        val preHeaders = if (viaChatInfo) chatInfoPreHeaders() else emptySet()
+        var viaChatInfo = isGroup && chatInfoVerified()
+        var lockedWindowId = if (viaChatInfo) chatInfoWindowId() else openedWindowId
+        var preHeaders = if (viaChatInfo) chatInfoPreHeaders() else emptySet()
 
         val initialSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
@@ -1119,6 +1109,30 @@ object VoiceChatPrepare {
                 )
                 return first
             } catch (firstError: CmdError) {
+                if (!viaChatInfo && isGroup && firstError.code == "confirm_mismatch" &&
+                    first.packageName == WECHAT_PACKAGE && first.windowId == openedWindowId &&
+                    !hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat) &&
+                    verifyViaChatInfo != null
+                ) {
+                    val verified = runCatching { verifyViaChatInfo(openedWindowId) }.getOrDefault(false)
+                    if (verified) {
+                        viaChatInfo = true
+                        lockedWindowId = chatInfoWindowId()
+                        preHeaders = chatInfoPreHeaders()
+                        val refreshed = readWindow(openedWindowId)
+                            ?: throw CmdError("confirm_mismatch", "聊天信息页核验后未读取到原聊天窗口")
+                        verifyVoiceChatWindow(
+                            refreshed,
+                            expectedChat = cleanChat,
+                            expectedWindowId = openedWindowId,
+                            isGroup = true,
+                            verifiedViaChatInfo = true,
+                            verifiedWindowId = lockedWindowId,
+                            verifiedPreHeaders = preHeaders,
+                        )
+                        return refreshed
+                    }
+                }
                 if (!viaChatInfo || firstError.code != "confirm_mismatch") throw firstError
                 if (first.packageName != WECHAT_PACKAGE ||
                     first.windowId != openedWindowId ||
