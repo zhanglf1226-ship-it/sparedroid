@@ -402,14 +402,14 @@ class BotAccessibilityService : AccessibilityService() {
             append("|avatar_cnt=${titleEval.avatarCount}|avatar_bad=${if (titleEval.avatarBad) 1 else 0}")
             if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
             append('|')
-            append(snapshotVerifyDiag(targetRoot, cleanChat))
+            append(snapshotVerifyDiag(targetRoot, cleanChat, expectedGroup == true))
         }
     }
 
     /**
      * 对同一 targetRoot 复跑 snapshot + verify，只输出整数与固定错误码，绝不写入聊天名或界面原文。
      */
-    private fun snapshotVerifyDiag(targetRoot: AccessibilityNodeInfo?, cleanChat: String): String {
+    private fun snapshotVerifyDiag(targetRoot: AccessibilityNodeInfo?, cleanChat: String, isGroup: Boolean): String {
         if (targetRoot == null) {
             return "snap_hdr_bottom=-1|snap_hdr_cnt=0|snap_top_cnt=0|snap_av=0|snap_verify_ok=0|snap_err=null_snapshot"
         }
@@ -420,7 +420,7 @@ class BotAccessibilityService : AccessibilityService() {
             val topCnt = snap.topBarTexts.size
             val avCnt = snap.leftAvatarOwners.size
             try {
-                VoiceChatPrepare.verifyPrivateChatWindow(snap, expectedChat = cleanChat)
+                VoiceChatPrepare.verifyVoiceChatWindow(snap, expectedChat = cleanChat, isGroup = isGroup)
                 "snap_hdr_bottom=$headerBottom|snap_hdr_cnt=$hdrCnt|snap_top_cnt=$topCnt|snap_av=$avCnt|snap_verify_ok=1|snap_err=none"
             } catch (e: CmdError) {
                 "snap_hdr_bottom=$headerBottom|snap_hdr_cnt=$hdrCnt|snap_top_cnt=$topCnt|snap_av=$avCnt|snap_verify_ok=0|snap_err=${e.code}"
@@ -777,16 +777,17 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 受控打开并锁定指定微信 1:1 私聊的语音发送态（「按住 说话」），返回经二次核验的回执。
-     * 严禁群聊、空会话名或非微信包名；任一校验失败直接抛 [CmdError]，由 [CommandRunner] 立即退回主屏。
+     * 受控打开并锁定指定微信会话的语音发送态（「按住 说话」），返回经二次核验的回执。
+     * `isGroup=false` 走私聊红线；`isGroup=true` 走精确群名与人数后缀核验。任一校验失败直接抛 [CmdError]，由 [CommandRunner] 立即退回主屏。
      */
     fun prepareVoiceChat(
         chat: String,
         app: String = PrivateShare.WECHAT,
         allowSearch: Boolean = true,
+        isGroup: Boolean = false,
     ): JSONObject {
         val cleanApp = app.trim().ifEmpty { PrivateShare.WECHAT }
-        VoiceChatPrepare.validateCommandArgs(chat = chat, app = cleanApp, isGroup = false)
+        VoiceChatPrepare.validateCommandArgs(chat = chat, app = cleanApp, isGroup = isGroup)
         if (cleanApp !in cfg.apps) {
             throw CmdError("not_allowed_app", "$cleanApp 不在受控应用列表中")
         }
@@ -796,17 +797,17 @@ class BotAccessibilityService : AccessibilityService() {
             VoiceChatPrepare.prepare(
                 chat = chat,
                 app = cleanApp,
-                isGroup = false,
+                isGroup = isGroup,
                 switchTimeoutMs = VoiceChatPrepare.DEFAULT_SWITCH_TIMEOUT_MS,
                 openChat = { cleanChat, targetApp ->
-                    openChat(cleanChat, targetApp, expectedGroup = false, allowSearch = allowSearch)
+                    openChat(cleanChat, targetApp, expectedGroup = isGroup, allowSearch = allowSearch)
                 },
                 readWindow = { expectedWindowId ->
                     fun findTargetRoot(): AccessibilityNodeInfo? {
                         val roots = appRoots()
                         return roots.firstOrNull {
                             it.packageName?.toString() == PrivateShare.WECHAT && it.windowId == expectedWindowId
-                        } ?: foregroundAppRoot(PrivateShare.WECHAT, chat, false)
+                        } ?: foregroundAppRoot(PrivateShare.WECHAT, chat, isGroup)
                             ?: roots.firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT }
                     }
                     val targetRoot = findTargetRoot() ?: waitFor(1_500) { findTargetRoot() }

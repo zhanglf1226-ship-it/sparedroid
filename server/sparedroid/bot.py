@@ -378,8 +378,6 @@ class Bot:
         args = cmd.get("args") or {}
         if not isinstance(args, dict):
             return ("chat_not_allowed", "prepare_voice_chat requires an object payload")
-        if bool(args.get("is_group", False)):
-            return ("voice_group_forbidden", "prepare_voice_chat does not allow group chats")
         chat = str(args.get("chat") or "").strip()
         if not chat:
             return ("chat_not_allowed", "prepare_voice_chat requires a non-empty chat")
@@ -513,15 +511,13 @@ class Bot:
         return_home: bool = False,
         ttl_s: int = 30,
     ) -> str:
-        """Open a verified private WeChat chat in voice-hold mode and return its receipt."""
+        """Open a verified WeChat chat in voice-hold mode and return its receipt."""
         required = for_command("prepare_voice_chat")
         if required:
             self._need(required)
         target_chat = (chat or "").strip()
         if not target_chat:
             raise ValueError("prepare_voice_chat requires a non-empty chat")
-        if is_group:
-            raise ValueError("prepare_voice_chat does not allow group chats")
         if not self.cfg.works_in(target_chat):
             raise ValueError(f"{target_chat!r} is not allowed by SPAREDROID_CHATS")
         target_app = (app or WECHAT).strip() or WECHAT
@@ -536,7 +532,7 @@ class Bot:
                 {
                     "chat": target_chat,
                     "app": target_app,
-                    "is_group": False,
+                    "is_group": bool(is_group),
                     "allow_search": bool(allow_search),
                     "return_home": bool(return_home),
                 },

@@ -307,12 +307,13 @@ object VoiceChatPrepare {
         )
     }
 
-    /** 入口参数硬校验：严禁群聊、空会话名与非微信包名。 */
+    /** 入口参数硬校验：空会话名与非微信包名一律拒绝。群聊仅在命令显式 is_group=true 时进入群聊核验。 */
     fun validateCommandArgs(chat: String, app: String, isGroup: Boolean) {
-        if (isGroup) {
-            throw CmdError("voice_group_forbidden", "prepare_voice_chat 禁止在群聊中执行")
-        }
+        // isGroup 只决定后续核验分支；群聊不再在入口直接拒绝。
         val cleanChat = chat.trim()
+        if (isGroup && cleanChat.isEmpty()) {
+            throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
+        }
         if (cleanChat.isEmpty()) {
             throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
         }
@@ -555,12 +556,78 @@ object VoiceChatPrepare {
         throw CmdError("confirm_mismatch", "无法确认当前窗口为目标私聊「$cleanChat」，已中止")
     }
 
+    /**
+     * 群聊语音定窗核验。仅当命令显式 `is_group=true` 时调用。
+     * 标题带必须精确等于目标群名，并带 N>=2 的人数后缀；不走截短前缀，也不走头像兜底。
+     */
+    fun verifyGroupChatWindow(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        expectedWindowId: Int? = null,
+    ) {
+        val cleanChat = normalizeUiText(expectedChat)
+        if (cleanChat.isEmpty()) {
+            throw CmdError("chat_not_allowed", "prepare_voice_chat 的 chat 不能为空")
+        }
+        val pkg = snapshot.packageName
+        if (pkg == "com.android.launcher3" || pkg != WECHAT_PACKAGE) {
+            throw CmdError(
+                "not_target_app",
+                "前台应用不是微信 ($WECHAT_PACKAGE)，当前：${pkg ?: "empty"}"
+            )
+        }
+        if (expectedWindowId != null && expectedWindowId >= 0 && snapshot.windowId != expectedWindowId) {
+            throw CmdError(
+                "confirm_mismatch",
+                "语音定窗校验期间窗口编号已变化（期望 $expectedWindowId，实际 ${snapshot.windowId}）"
+            )
+        }
+        val cleanHeaders = snapshot.headerTexts.map(::normalizeUiText)
+            .filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+        val titleBand = if (cleanHeaders.isNotEmpty()) {
+            cleanHeaders
+        } else {
+            snapshot.topBarTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+        }
+        if (titleBand.isEmpty()) {
+            throw CmdError("not_group_chat", "群聊顶栏没有可读标题，已中止")
+        }
+        if (!exactGroupHeaderMatches(titleBand, cleanChat)) {
+            val onlySameChat = titleBand.all { title ->
+                val text = normalizeUiText(title)
+                text == cleanChat ||
+                    text == "$cleanChat(1)" ||
+                    text == "$cleanChat（1）" ||
+                    text == "(1)" ||
+                    text == "（1）"
+            }
+            if (onlySameChat) {
+                throw CmdError("not_group_chat", "当前窗口不是带人数后缀的目标群聊「$cleanChat」，已中止")
+            }
+            throw CmdError("confirm_mismatch", "无法确认当前窗口为目标群聊「$cleanChat」，已中止")
+        }
+    }
+
+    fun verifyVoiceChatWindow(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        expectedWindowId: Int? = null,
+        isGroup: Boolean = false,
+    ) {
+        if (isGroup) {
+            verifyGroupChatWindow(snapshot, expectedChat, expectedWindowId)
+        } else {
+            verifyPrivateChatWindow(snapshot, expectedChat, expectedWindowId)
+        }
+    }
+
     fun buildReceipt(
         verifiedTitle: String,
         packageName: String,
         holdBounds: UiBounds,
         windowId: Int,
         nowMs: Long,
+        isGroup: Boolean = false,
     ): PreparedVoiceReceipt {
         val cleanTitle = verifiedTitle.trim()
         if (cleanTitle.isEmpty()) {
@@ -575,7 +642,7 @@ object VoiceChatPrepare {
         return PreparedVoiceReceipt(
             verifiedTitle = cleanTitle,
             packageName = packageName,
-            isGroup = false,
+            isGroup = isGroup,
             holdX = holdBounds.centerX,
             holdY = holdBounds.centerY,
             windowId = windowId,
@@ -605,7 +672,7 @@ object VoiceChatPrepare {
 
         val initialSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
-        verifyPrivateChatWindow(initialSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
+        verifyVoiceChatWindow(initialSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId, isGroup = isGroup)
 
         val existingHold = findVoiceHoldNode(
             initialSnap.composerNodes,
@@ -638,10 +705,10 @@ object VoiceChatPrepare {
             }
         }
 
-        // 最终二次核验：确认切换期间未串窗、未切到群聊，且重新提取最新按钮坐标。
+        // 最终二次核验：确认切换期间未串窗，且窗口仍是命令指定的私聊或群聊。
         val finalSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "二次核验时前台已离开微信窗口")
-        verifyPrivateChatWindow(finalSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId)
+        verifyVoiceChatWindow(finalSnap, expectedChat = cleanChat, expectedWindowId = openedWindowId, isGroup = isGroup)
 
         val finalHold = findVoiceHoldNode(
             finalSnap.composerNodes,
@@ -655,6 +722,7 @@ object VoiceChatPrepare {
             holdBounds = finalHold.bounds,
             windowId = finalSnap.windowId,
             nowMs = nowMs(),
+            isGroup = isGroup,
         )
     }
 
