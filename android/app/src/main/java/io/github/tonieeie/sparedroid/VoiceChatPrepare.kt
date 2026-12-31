@@ -915,6 +915,7 @@ object VoiceChatPrepare {
         expectedWindowId: Int? = null,
         verifiedViaChatInfo: Boolean = false,
         verifiedWindowId: Int? = null,
+        verifiedPreHeaders: Set<String> = emptySet(),
     ) {
         val cleanChat = normalizeUiText(expectedChat)
         if (cleanChat.isEmpty()) {
@@ -937,10 +938,13 @@ object VoiceChatPrepare {
             if (hasConflictingGroupHeader(snapshot.headerTexts, snapshot.topBarTexts, cleanChat)) {
                 throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现其他群标题，已中止")
             }
+            val normalizedPre = verifiedPreHeaders.map(::normalizeUiText).filter { it.isNotEmpty() }.toSet()
             val conflict = snapshot.headerTexts.map(::normalizeUiText).any { text ->
-                !isIgnorableReturnedHeader(text) &&
+                text.isNotEmpty() &&
+                    !isIgnorableReturnedHeader(text) &&
                     text != cleanChat &&
-                    !exactGroupHeaderMatches(listOf(text), cleanChat)
+                    !exactGroupHeaderMatches(listOf(text), cleanChat) &&
+                    text !in normalizedPre
             }
             if (conflict) {
                 throw CmdError("confirm_mismatch", "返回聊天页后顶栏出现冲突标题，已中止")
@@ -986,6 +990,7 @@ object VoiceChatPrepare {
         isGroup: Boolean = false,
         verifiedViaChatInfo: Boolean = false,
         verifiedWindowId: Int? = null,
+        verifiedPreHeaders: Set<String> = emptySet(),
     ) {
         if (isGroup) {
             verifyGroupChatWindow(
@@ -994,6 +999,7 @@ object VoiceChatPrepare {
                 expectedWindowId,
                 verifiedViaChatInfo = verifiedViaChatInfo,
                 verifiedWindowId = verifiedWindowId,
+                verifiedPreHeaders = verifiedPreHeaders,
             )
         } else {
             verifyPrivateChatWindow(snapshot, expectedChat, expectedWindowId)
@@ -1045,6 +1051,7 @@ object VoiceChatPrepare {
         nowMs: () -> Long,
         chatInfoVerified: () -> Boolean = { false },
         chatInfoWindowId: () -> Int? = { null },
+        chatInfoPreHeaders: () -> Set<String> = { emptySet() },
     ): PreparedVoiceReceipt {
         validateCommandArgs(chat = chat, app = app, isGroup = isGroup)
         val cleanChat = chat.trim()
@@ -1052,6 +1059,7 @@ object VoiceChatPrepare {
         val openedWindowId = openChat(cleanChat, cleanApp)
         val viaChatInfo = isGroup && chatInfoVerified()
         val lockedWindowId = if (viaChatInfo) chatInfoWindowId() else openedWindowId
+        val preHeaders = if (viaChatInfo) chatInfoPreHeaders() else emptySet()
 
         val initialSnap = readWindow(openedWindowId)
             ?: throw CmdError("not_target_app", "打开会话后未读取到微信窗口")
@@ -1062,6 +1070,7 @@ object VoiceChatPrepare {
             isGroup = isGroup,
             verifiedViaChatInfo = viaChatInfo,
             verifiedWindowId = lockedWindowId,
+            verifiedPreHeaders = preHeaders,
         )
 
         val existingHold = findVoiceHoldNode(
@@ -1105,6 +1114,7 @@ object VoiceChatPrepare {
             isGroup = isGroup,
             verifiedViaChatInfo = viaChatInfo,
             verifiedWindowId = lockedWindowId,
+            verifiedPreHeaders = preHeaders,
         )
 
         val finalHold = findVoiceHoldNode(

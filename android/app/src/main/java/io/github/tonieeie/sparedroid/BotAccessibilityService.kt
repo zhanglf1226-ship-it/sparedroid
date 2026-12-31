@@ -117,6 +117,7 @@ class BotAccessibilityService : AccessibilityService() {
 
     @Volatile private var lastGroupChatInfoVerified = false
     @Volatile private var lastGroupChatInfoWindowId = -1
+    @Volatile private var lastGroupChatInfoPreHeaders: Set<String> = emptySet()
     @Volatile private var lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(
         tapped = false,
         opened = false,
@@ -296,6 +297,9 @@ class BotAccessibilityService : AccessibilityService() {
             lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "confirm_mismatch")
             throw CmdError("confirm_mismatch", "顶栏已出现其他群标题，未进入聊天信息页")
         }
+        val preHeaders = snap.headerTexts.map(::normalizeUiText)
+            .filter { it.isNotEmpty() && !isNavigationOrUnreadBadge(it) }
+            .toSet()
         val chatWindowId = root.windowId
         val button = findChatInfoButton(root)
         if (button == null) {
@@ -350,6 +354,7 @@ class BotAccessibilityService : AccessibilityService() {
         } ?: throw CmdError("confirm_mismatch", "聊天信息页核验后未回到原聊天窗口")
         lastGroupChatInfoVerified = true
         lastGroupChatInfoWindowId = backRoot.windowId
+        lastGroupChatInfoPreHeaders = preHeaders
         return backRoot.windowId
     }
 
@@ -611,6 +616,7 @@ class BotAccessibilityService : AccessibilityService() {
                     isGroup = isGroup,
                     verifiedViaChatInfo = isGroup && lastGroupChatInfoVerified,
                     verifiedWindowId = lastGroupChatInfoWindowId.takeIf { it >= 0 },
+                    verifiedPreHeaders = if (isGroup && lastGroupChatInfoVerified) lastGroupChatInfoPreHeaders else emptySet(),
                 )
                 "snap_hdr_bottom=$headerBottom|snap_hdr_cnt=$hdrCnt|snap_top_cnt=$topCnt|snap_av=$avCnt|snap_verify_ok=1|snap_err=none"
             } catch (e: CmdError) {
@@ -995,6 +1001,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         lastGroupChatInfoVerified = false
         lastGroupChatInfoWindowId = -1
+        lastGroupChatInfoPreHeaders = emptySet()
         lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "none")
         var lastNodes: List<AccessibilityNodeInfo> = emptyList()
         val receipt = try {
@@ -1014,6 +1021,7 @@ class BotAccessibilityService : AccessibilityService() {
                 },
                 chatInfoVerified = { lastGroupChatInfoVerified },
                 chatInfoWindowId = { lastGroupChatInfoWindowId.takeIf { it >= 0 } },
+                chatInfoPreHeaders = { lastGroupChatInfoPreHeaders },
                 readWindow = { expectedWindowId ->
                     fun findTargetRoot(): AccessibilityNodeInfo? {
                         val roots = appRoots()
