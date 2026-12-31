@@ -117,8 +117,13 @@ class BotAccessibilityService : AccessibilityService() {
 
     @Volatile private var lastGroupChatInfoVerified = false
     @Volatile private var lastGroupChatInfoWindowId = -1
-    @Volatile private var lastGroupChatInfoDiag =
-        "info_tap=0|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=none"
+    @Volatile private var lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(
+        tapped = false,
+        opened = false,
+        nodeCount = 0,
+        result = null,
+        errorCode = "none",
+    )
 
     // ---------- 以下供 CommandRunner 在后台线程调用 ----------
 
@@ -219,47 +224,62 @@ class BotAccessibilityService : AccessibilityService() {
         return visibleClickable ?: visibleAny ?: fallback
     }
 
-    private fun chatInfoPageVisible(root: AccessibilityNodeInfo): Boolean {
-        val markers = listOf("群聊名称", "Group Name", "群公告", "查找聊天记录", "Search Chat History")
+    private fun chatInfoHasGroupNameLabel(root: AccessibilityNodeInfo): Boolean {
         var hit = false
         val r = Rect()
         TreeDumper.walk(root) { n ->
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r)) return@walk
-            val labels = listOf(normalizeUiText(n.text?.toString()), normalizeUiText(n.contentDescription?.toString()))
-            if (labels.any { label -> markers.any { marker -> label.contains(marker) } }) hit = true
+            if (VoiceChatPrepare.nodeShowsGroupNameLabel(n.text?.toString(), n.contentDescription?.toString())) {
+                hit = true
+            }
         }
         return hit
+    }
+
+    private fun chatInfoPageFallbackVisible(root: AccessibilityNodeInfo): Boolean {
+        var hit = false
+        val r = Rect()
+        TreeDumper.walk(root) { n ->
+            n.getBoundsInScreen(r)
+            if (!isOnScreenBounds(r)) return@walk
+            if (VoiceChatPrepare.isChatInfoFallbackText(n.text?.toString()) ||
+                VoiceChatPrepare.isChatInfoFallbackText(n.contentDescription?.toString())
+            ) {
+                hit = true
+            }
+        }
+        return hit
+    }
+
+    private fun currentWechatRoot(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        return appRoots().firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT && predicate(it) }
     }
 
     private fun collectGroupChatInfo(root: AccessibilityNodeInfo): VoiceChatPrepare.GroupChatInfoSnapshot {
         val m = resources.displayMetrics
         val headerBottom = VoiceChatPrepare.computeHeaderBottom(m.heightPixels, locateMoreInfoBottom(root, (m.heightPixels * 0.15).toInt()))
-        data class Item(val top: Int, val left: Int, val bottom: Int, val right: Int, val text: String, val header: Boolean)
-        val items = mutableListOf<Item>()
-        val seen = mutableSetOf<String>()
+        val nodes = mutableListOf<VoiceChatPrepare.GroupChatInfoNode>()
         val r = Rect()
         TreeDumper.walk(root) { n ->
             if (n.isEditable) return@walk
             n.getBoundsInScreen(r)
             if (!isOnScreenBounds(r)) return@walk
-            val txt = normalizeUiText(n.text?.toString())
-            val desc = normalizeUiText(n.contentDescription?.toString())
-            val header = r.centerY() < headerBottom
-            fun add(text: String) {
-                if (text.isEmpty()) return
-                val key = "$text|${r.top}|${r.left}|${r.bottom}|${r.right}"
-                if (!seen.add(key)) return
-                items.add(Item(r.top, r.left, r.bottom, r.right, text, header))
-            }
-            add(txt)
-            if (desc != txt) add(desc)
+            nodes.add(
+                VoiceChatPrepare.GroupChatInfoNode(
+                    text = n.text?.toString().orEmpty(),
+                    contentDescription = n.contentDescription?.toString().orEmpty(),
+                    left = r.left,
+                    top = r.top,
+                    right = r.right,
+                    bottom = r.bottom,
+                ),
+            )
         }
-        val ordered = items.sortedWith(compareBy<Item> { it.top }.thenBy { it.left })
-        return VoiceChatPrepare.GroupChatInfoSnapshot(
+        return VoiceChatPrepare.assembleGroupChatInfo(
             packageName = root.packageName?.toString().orEmpty(),
-            texts = ordered.map { it.text },
-            headerTexts = ordered.filter { it.header }.map { it.text },
+            nodes = nodes,
+            headerBottom = headerBottom,
         )
     }
 
@@ -273,29 +293,33 @@ class BotAccessibilityService : AccessibilityService() {
         } ?: return -1
         val snap = snapshotVoiceWindow(root).first
         if (VoiceChatPrepare.hasConflictingGroupHeader(snap.headerTexts, snap.topBarTexts, chat)) {
-            lastGroupChatInfoDiag = "info_tap=0|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=confirm_mismatch"
+            lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "confirm_mismatch")
             throw CmdError("confirm_mismatch", "顶栏已出现其他群标题，未进入聊天信息页")
         }
         val chatWindowId = root.windowId
         val button = findChatInfoButton(root)
         if (button == null) {
-            lastGroupChatInfoDiag = "info_tap=0|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=chat_not_opened"
+            lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "chat_not_opened")
             throw CmdError("chat_not_opened", "未找到右上角聊天信息按钮")
         }
         val tapped = click(button)
         if (!tapped) {
-            lastGroupChatInfoDiag = "info_tap=0|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=click_failed"
+            lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "click_failed")
             throw CmdError("click_failed", "点击聊天信息按钮失败")
         }
         var opened = false
         var result: VoiceChatPrepare.GroupChatInfoResult? = null
         var nodeCount = 0
         try {
-            val infoRoot = waitFor(2_500) {
-                appRoots().firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT && chatInfoPageVisible(it) }
+            val labeledRoot = waitFor(2_500) { currentWechatRoot(::chatInfoHasGroupNameLabel) }
+            val infoRoot = if (labeledRoot != null) {
+                Thread.sleep(250)
+                currentWechatRoot { chatInfoHasGroupNameLabel(it) || chatInfoPageFallbackVisible(it) } ?: labeledRoot
+            } else {
+                currentWechatRoot(::chatInfoPageFallbackVisible)
             }
             if (infoRoot == null) {
-                lastGroupChatInfoDiag = "info_tap=1|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=confirm_mismatch"
+                lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(true, false, 0, null, "confirm_mismatch")
                 throw CmdError("confirm_mismatch", "点击后未进入聊天信息页")
             }
             opened = true
@@ -307,12 +331,13 @@ class BotAccessibilityService : AccessibilityService() {
         }
         val checked = result
         val err = checked?.errorCode ?: "confirm_mismatch"
-        lastGroupChatInfoDiag = "info_tap=1|info_open=${if (opened) 1 else 0}|info_nodes=$nodeCount" +
-            "|info_gm=${if (checked?.hasGroupMarker == true) 1 else 0}" +
-            "|info_name=${if (checked?.hasExactGroupName == true) 1 else 0}" +
-            "|info_mc=${checked?.memberCount ?: 0}" +
-            "|info_ok=${if (checked?.ok == true) 1 else 0}" +
-            "|info_err=${if (checked?.ok == true) "none" else err}"
+        lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(
+            tapped = true,
+            opened = opened,
+            nodeCount = nodeCount,
+            result = checked,
+            errorCode = err,
+        )
         if (checked == null || !checked.ok) {
             throw CmdError(err, "聊天信息页未能确认目标群聊")
         }
@@ -970,7 +995,7 @@ class BotAccessibilityService : AccessibilityService() {
 
         lastGroupChatInfoVerified = false
         lastGroupChatInfoWindowId = -1
-        lastGroupChatInfoDiag = "info_tap=0|info_open=0|info_nodes=0|info_gm=0|info_name=0|info_mc=0|info_ok=0|info_err=none"
+        lastGroupChatInfoDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(false, false, 0, null, "none")
         var lastNodes: List<AccessibilityNodeInfo> = emptyList()
         val receipt = try {
             VoiceChatPrepare.prepare(

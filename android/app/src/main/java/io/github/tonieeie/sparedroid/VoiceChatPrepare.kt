@@ -599,7 +599,21 @@ object VoiceChatPrepare {
         val packageName: String,
         val texts: List<String>,
         val headerTexts: List<String>,
+        val groupNameRowValue: String? = null,
+        val hasGroupNameLabel: Boolean = false,
     )
+
+    data class GroupChatInfoNode(
+        val text: String,
+        val contentDescription: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+    ) {
+        fun centerY(): Int = (top + bottom) / 2
+        fun height(): Int = (bottom - top).coerceAtLeast(0)
+    }
 
     data class GroupChatInfoResult(
         val ok: Boolean,
@@ -607,6 +621,9 @@ object VoiceChatPrepare {
         val hasGroupMarker: Boolean,
         val hasExactGroupName: Boolean,
         val memberCount: Int?,
+        val hasGroupNameLabel: Boolean = false,
+        val groupNameValueLength: Int = 0,
+        val groupNameValuePlaceholder: Boolean = false,
     )
 
     private val CHAT_INFO_COUNT = Regex("""(?:聊天信息|Chat Info)\s*[(（](\d+)[)）]""", RegexOption.IGNORE_CASE)
@@ -615,8 +632,157 @@ object VoiceChatPrepare {
         "我在群里的昵称", "My Alias in Group", "群管理", "Manage Group", "群聊备注",
         "查看全部群成员", "View All Group Members",
     )
-    private val GROUP_NAME_LABELS = setOf("群聊名称", "Group Name")
+    private val GROUP_NAME_PLACEHOLDERS = setOf("未命名", "未设置", "未填写", "Unnamed")
+    private val GROUP_NAME_ROW_SKIP = setOf(
+        "群聊名称", "Group Name", "群公告", "Group Notice", "群二维码", "Group QR Code",
+        "我在群里的昵称", "My Alias in Group", "群管理", "Manage Group", "群聊备注",
+        "查看全部群成员", "View All Group Members", "查找聊天记录", "Search Chat History",
+        "消息免打扰", "置顶聊天", "保存到通讯录",
+    )
+    private val GROUP_NAME_ARROWS = setOf(">", "<", "›", "‹", "→", "←", "〉", "〈", "»", "«")
+    private val COMBINED_GROUP_NAME = Regex(
+        """^(?:群聊名称|Group Name)(?:\s*[,，:：]\s*|\s+)(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val COUNTED_TITLE = Regex("""^(.*?)[\s]*[(（](\d+)[)）]""")
+    private const val CHAT_INFO_ROW_BUCKET_PX = 48
+
+    fun isGroupNameLabelText(raw: String?): Boolean {
+        val text = normalizeUiText(raw)
+        return text == "群聊名称" || text.equals("Group Name", ignoreCase = true)
+    }
+
+    fun parseCombinedGroupName(raw: String?): String? {
+        val text = normalizeUiText(raw)
+        if (text.isEmpty() || isGroupNameLabelText(text)) return null
+        val match = COMBINED_GROUP_NAME.matchEntire(text) ?: return null
+        return normalizeUiText(match.groupValues[1]).ifEmpty { null }
+    }
+
+    fun nodeShowsGroupNameLabel(text: String?, desc: String?): Boolean {
+        return isGroupNameLabelText(text) || isGroupNameLabelText(desc) ||
+            parseCombinedGroupName(text) != null || parseCombinedGroupName(desc) != null
+    }
+
+    fun isChatInfoFallbackText(raw: String?): Boolean {
+        val text = normalizeUiText(raw)
+        return text.contains("聊天信息(") || text.contains("聊天信息（") ||
+            text.contains("群公告") || text.contains("查找聊天记录") ||
+            text.contains("Search Chat History", ignoreCase = true)
+    }
+
+    fun isGroupNamePlaceholder(raw: String?): Boolean {
+        val text = normalizeUiText(raw)
+        return text in GROUP_NAME_PLACEHOLDERS || text.equals("Unnamed", ignoreCase = true)
+    }
+
+    /**
+     * 把聊天信息页节点收成快照：行分桶排序，并按同行右侧或合并文案提取群名。
+     * 不依赖 Android 类型，便于单测覆盖 top 差 2px 的同行错位。
+     */
+    fun assembleGroupChatInfo(
+        packageName: String,
+        nodes: List<GroupChatInfoNode>,
+        headerBottom: Int,
+    ): GroupChatInfoSnapshot {
+        data class Item(
+            val top: Int,
+            val left: Int,
+            val bottom: Int,
+            val right: Int,
+            val text: String,
+            val header: Boolean,
+        ) {
+            fun centerY(): Int = (top + bottom) / 2
+        }
+        val items = mutableListOf<Item>()
+        val seen = mutableSetOf<String>()
+        for (node in nodes) {
+            val header = node.centerY() < headerBottom
+            fun add(raw: String) {
+                val text = normalizeUiText(raw)
+                if (text.isEmpty()) return
+                val key = "$text|${node.top}|${node.left}|${node.bottom}|${node.right}"
+                if (!seen.add(key)) return
+                items.add(Item(node.top, node.left, node.bottom, node.right, text, header))
+            }
+            add(node.text)
+            if (normalizeUiText(node.contentDescription) != normalizeUiText(node.text)) {
+                add(node.contentDescription)
+            }
+        }
+        val ordered = items.sortedWith(
+            compareBy<Item> { it.centerY() / CHAT_INFO_ROW_BUCKET_PX }.thenBy { it.left },
+        )
+        val extracted = extractGroupNameRow(nodes, ordered.map { it.text })
+        return GroupChatInfoSnapshot(
+            packageName = packageName,
+            texts = ordered.map { it.text },
+            headerTexts = ordered.filter { it.header }.map { it.text },
+            groupNameRowValue = extracted.second,
+            hasGroupNameLabel = extracted.first,
+        )
+    }
+
+    private fun extractGroupNameRow(
+        nodes: List<GroupChatInfoNode>,
+        orderedTexts: List<String>,
+    ): Pair<Boolean, String?> {
+        val labelNode = nodes.firstOrNull { node ->
+            isGroupNameLabelText(node.text) || isGroupNameLabelText(node.contentDescription)
+        }
+        var hasLabel = labelNode != null || nodes.any { nodeShowsGroupNameLabel(it.text, it.contentDescription) }
+        var value: String? = null
+        if (labelNode != null) {
+            val rowLimit = maxOf(labelNode.height(), 64)
+            val candidate = nodes.mapNotNull { other ->
+                if (other === labelNode) return@mapNotNull null
+                if (kotlin.math.abs(other.centerY() - labelNode.centerY()) > rowLimit) return@mapNotNull null
+                if (other.left < labelNode.left) return@mapNotNull null
+                val text = preferredNodeText(other) ?: return@mapNotNull null
+                if (!isUsableGroupNameRowValue(text)) return@mapNotNull null
+                other to text
+            }.minWithOrNull(
+                compareBy<Pair<GroupChatInfoNode, String>> { it.first.left - labelNode.left }
+                    .thenBy { kotlin.math.abs(it.first.centerY() - labelNode.centerY()) },
+            )
+            value = candidate?.second
+        }
+        if (value.isNullOrEmpty()) {
+            value = nodes.firstNotNullOfOrNull { node ->
+                parseCombinedGroupName(node.text) ?: parseCombinedGroupName(node.contentDescription)
+            }
+            if (value != null) hasLabel = true
+        }
+        if (value.isNullOrEmpty() && hasLabel) {
+            val labelIndex = orderedTexts.indexOfFirst { text ->
+                isGroupNameLabelText(text) || parseCombinedGroupName(text) != null
+            }
+            val next = if (labelIndex >= 0) orderedTexts.getOrNull(labelIndex + 1) else null
+            if (!next.isNullOrEmpty()) value = next
+        }
+        return hasLabel to value
+    }
+
+    private fun preferredNodeText(node: GroupChatInfoNode): String? {
+        val text = normalizeUiText(node.text)
+        val desc = normalizeUiText(node.contentDescription)
+        val chosen = when {
+            text.isNotEmpty() && !isGroupNameLabelText(text) -> text
+            desc.isNotEmpty() && !isGroupNameLabelText(desc) -> desc
+            text.isNotEmpty() -> text
+            desc.isNotEmpty() -> desc
+            else -> return null
+        }
+        return parseCombinedGroupName(chosen) ?: chosen
+    }
+
+    private fun isUsableGroupNameRowValue(text: String): Boolean {
+        if (text.isEmpty() || isGroupNameLabelText(text)) return false
+        if (text in GROUP_NAME_ROW_SKIP || isNavigationOrUnreadBadge(text)) return false
+        if (text in GROUP_NAME_ARROWS) return false
+        return true
+    }
 
     /**
      * 微信群聊天信息页强核验。私聊信息页没有群特征，必须失败；
@@ -641,27 +807,72 @@ object VoiceChatPrepare {
         }
         val markerHit = all.any { text -> GROUP_INFO_MARKERS.any { marker -> text.contains(marker) } }
         val hasGroupMarker = (memberCount != null && memberCount >= 2) || markerHit
-        if (sawOneMember || !hasGroupMarker) {
-            return GroupChatInfoResult(false, "not_group_chat", hasGroupMarker, false, memberCount)
-        }
 
-        val labelIndexes = texts.indices.filter { texts[it] in GROUP_NAME_LABELS }
-        val headerHasLabel = headers.any { it in GROUP_NAME_LABELS }
-        if (labelIndexes.isNotEmpty() || headerHasLabel) {
-            // 有群名标签时，只认紧随其后的那一个值；占位词、其他群名都不能再向后扫或全页撞名。
-            val anchored = labelIndexes.isNotEmpty() && labelIndexes.all { index ->
-                texts.getOrNull(index + 1) == cleanExpected
+        val labelInTexts = texts.any { isGroupNameLabelText(it) || parseCombinedGroupName(it) != null }
+        val labelInHeaders = headers.any { isGroupNameLabelText(it) || parseCombinedGroupName(it) != null }
+        val labeled = info.hasGroupNameLabel || labelInTexts || labelInHeaders
+        val extracted = normalizeUiText(info.groupNameRowValue).ifEmpty { null }
+            ?: texts.firstNotNullOfOrNull(::parseCombinedGroupName)
+            ?: headers.firstNotNullOfOrNull(::parseCombinedGroupName)
+            ?: run {
+                val index = texts.indexOfFirst(::isGroupNameLabelText)
+                if (index >= 0) texts.getOrNull(index + 1) else null
             }
-            if (!anchored || cleanExpected.isEmpty()) {
-                return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
-            }
-            return GroupChatInfoResult(true, null, true, true, memberCount)
+        val valueLength = extracted?.length ?: 0
+        val placeholder = isGroupNamePlaceholder(extracted)
+        fun outcome(
+            ok: Boolean,
+            error: String?,
+            marker: Boolean,
+            exact: Boolean,
+        ) = GroupChatInfoResult(
+            ok = ok,
+            errorCode = error,
+            hasGroupMarker = marker,
+            hasExactGroupName = exact,
+            memberCount = memberCount,
+            hasGroupNameLabel = labeled,
+            groupNameValueLength = valueLength,
+            groupNameValuePlaceholder = placeholder,
+        )
+
+        if (sawOneMember || !hasGroupMarker) {
+            return outcome(false, "not_group_chat", hasGroupMarker, false)
+        }
+        if (labeled) {
+            // 有群名标签时只认行内提取值或锚点后一项；占位词和其他群名直接拒绝，不做全页扫描。
+            val matched = !extracted.isNullOrEmpty() &&
+                extracted == cleanExpected &&
+                !placeholder &&
+                cleanExpected.isNotEmpty()
+            if (!matched) return outcome(false, "confirm_mismatch", true, false)
+            return outcome(true, null, true, true)
         }
         val headerMatched = headers.any { exactGroupHeaderMatches(listOf(it), cleanExpected) }
         if (!headerMatched || cleanExpected.isEmpty()) {
-            return GroupChatInfoResult(false, "confirm_mismatch", true, false, memberCount)
+            return outcome(false, "confirm_mismatch", true, false)
         }
-        return GroupChatInfoResult(true, null, true, true, memberCount)
+        return outcome(true, null, true, true)
+    }
+
+    /** 零 PII 的聊天信息页诊断。只输出旗标和长度，不输出群名或界面原文。 */
+    fun summarizeGroupChatInfoDiag(
+        tapped: Boolean,
+        opened: Boolean,
+        nodeCount: Int,
+        result: GroupChatInfoResult?,
+        errorCode: String,
+    ): String {
+        val err = if (result?.ok == true) "none" else errorCode
+        return "info_tap=${if (tapped) 1 else 0}|info_open=${if (opened) 1 else 0}|info_nodes=$nodeCount" +
+            "|info_gm=${if (result?.hasGroupMarker == true) 1 else 0}" +
+            "|info_name=${if (result?.hasExactGroupName == true) 1 else 0}" +
+            "|info_mc=${result?.memberCount ?: 0}" +
+            "|info_ok=${if (result?.ok == true) 1 else 0}" +
+            "|info_err=$err" +
+            "|info_lbl=${if (result?.hasGroupNameLabel == true) 1 else 0}" +
+            "|info_vlen=${result?.groupNameValueLength ?: 0}" +
+            "|info_vph=${if (result?.groupNameValuePlaceholder == true) 1 else 0}"
     }
 
     /** 顶栏已出现带人数的其他群标题时，不再进入聊天信息页。 */

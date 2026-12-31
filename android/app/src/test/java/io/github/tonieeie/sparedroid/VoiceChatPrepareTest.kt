@@ -1668,6 +1668,133 @@ class VoiceChatPrepareTest {
         assertTrue(headerCounted.ok)
     }
 
+    private fun infoNode(
+        text: String,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        desc: String = "",
+    ) = VoiceChatPrepare.GroupChatInfoNode(text, desc, left, top, right, bottom)
+
+    private fun assembledChatInfo(nodes: List<VoiceChatPrepare.GroupChatInfoNode>) =
+        VoiceChatPrepare.assembleGroupChatInfo(VoiceChatPrepare.WECHAT_PACKAGE, nodes, headerBottom = 180)
+
+    @Test
+    fun groupChatInfoRowBucketAlignsSkewedNameOnSameRow() {
+        val snap = assembledChatInfo(
+            listOf(
+                infoNode("聊天信息(4)", left = 360, top = 48, right = 720, bottom = 120),
+                infoNode("盈峰AI投研实习", left = 420, top = 606, right = 860, bottom = 662),
+                infoNode("群聊名称", left = 48, top = 610, right = 280, bottom = 658),
+                infoNode("群公告", left = 48, top = 760, right = 220, bottom = 808),
+            ),
+        )
+        assertTrue(snap.hasGroupNameLabel)
+        assertEquals(groupChat, snap.groupNameRowValue)
+        assertTrue(snap.texts.indexOf("群聊名称") < snap.texts.indexOf(groupChat))
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(snap, groupChat)
+        assertTrue(result.ok)
+        assertEquals(4, result.memberCount)
+        assertTrue(result.hasGroupNameLabel)
+        assertEquals(groupChat.length, result.groupNameValueLength)
+        assertFalse(result.groupNameValuePlaceholder)
+    }
+
+    @Test
+    fun groupChatInfoAcceptsCombinedGroupNameNode() {
+        for (combined in listOf("群聊名称, 盈峰AI投研实习", "群聊名称：盈峰AI投研实习", "群聊名称 盈峰AI投研实习")) {
+            val snap = assembledChatInfo(
+                listOf(
+                    infoNode("聊天信息(4)", left = 360, top = 48, right = 720, bottom = 120),
+                    infoNode(combined, left = 48, top = 610, right = 900, bottom = 670),
+                    infoNode("群公告", left = 48, top = 760, right = 220, bottom = 808),
+                ),
+            )
+            val result = VoiceChatPrepare.verifyGroupChatInfoPage(snap, groupChat)
+            assertTrue(combined, result.ok)
+            assertEquals(combined, groupChat, snap.groupNameRowValue)
+            assertTrue(result.hasExactGroupName)
+        }
+    }
+
+    @Test
+    fun groupChatInfoRejectsCombinedPlaceholderOrOtherName() {
+        val unnamed = assembledChatInfo(
+            listOf(
+                infoNode("聊天信息(4)", left = 360, top = 48, right = 720, bottom = 120),
+                infoNode("群聊名称, 未命名", left = 48, top = 610, right = 900, bottom = 670),
+                infoNode("群公告", left = 48, top = 760, right = 220, bottom = 808),
+                infoNode(groupChat, left = 48, top = 980, right = 400, bottom = 1030),
+            ),
+        )
+        val unnamedResult = VoiceChatPrepare.verifyGroupChatInfoPage(unnamed, groupChat)
+        assertFalse(unnamedResult.ok)
+        assertEquals("confirm_mismatch", unnamedResult.errorCode)
+        assertTrue(unnamedResult.groupNameValuePlaceholder)
+        assertTrue(unnamedResult.groupNameValueLength > 0)
+        val unnamedDiag = VoiceChatPrepare.summarizeGroupChatInfoDiag(true, true, unnamed.texts.size, unnamedResult, unnamedResult.errorCode ?: "")
+        assertTrue(unnamedDiag.contains("info_vph=1"))
+        assertTrue(unnamedDiag.contains("info_vlen=${"未命名".length}"))
+        assertFalse(unnamedDiag.contains(groupChat))
+        assertFalse(unnamedDiag.contains("未命名"))
+
+        val other = assembledChatInfo(
+            listOf(
+                infoNode("聊天信息(4)", left = 360, top = 48, right = 720, bottom = 120),
+                infoNode("群聊名称：另一个群", left = 48, top = 610, right = 900, bottom = 670),
+                infoNode("群公告", left = 48, top = 760, right = 220, bottom = 808),
+            ),
+        )
+        val otherResult = VoiceChatPrepare.verifyGroupChatInfoPage(other, groupChat)
+        assertFalse(otherResult.ok)
+        assertEquals("confirm_mismatch", otherResult.errorCode)
+        assertFalse(otherResult.groupNameValuePlaceholder)
+        assertEquals("另一个群".length, otherResult.groupNameValueLength)
+    }
+
+    @Test
+    fun groupChatInfoStillRejectsPrivateChatAndUnnamedNicknameCollision() {
+        val privatePage = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("盈峰AI投研实习", "查找聊天记录", "消息免打扰")),
+            groupChat,
+        )
+        assertFalse(privatePage.ok)
+        assertEquals("not_group_chat", privatePage.errorCode)
+        assertFalse(privatePage.hasGroupNameLabel)
+
+        val unnamed = VoiceChatPrepare.verifyGroupChatInfoPage(
+            chatInfo(listOf("聊天信息(6)", "群聊名称", "未命名", "盈峰AI投研实习", "群公告")),
+            groupChat,
+        )
+        assertFalse(unnamed.ok)
+        assertEquals("confirm_mismatch", unnamed.errorCode)
+        assertTrue(unnamed.hasGroupNameLabel)
+        assertTrue(unnamed.groupNameValuePlaceholder)
+        assertEquals("未命名".length, unnamed.groupNameValueLength)
+    }
+
+    @Test
+    fun groupChatInfoDiagStaysFreeOfGroupNameText() {
+        val snap = assembledChatInfo(
+            listOf(
+                infoNode("聊天信息(4)", left = 360, top = 48, right = 720, bottom = 120),
+                infoNode("群聊名称", left = 48, top = 610, right = 280, bottom = 658),
+                infoNode("盈峰AI投研实习", left = 420, top = 606, right = 860, bottom = 662),
+                infoNode("群公告", left = 48, top = 760, right = 220, bottom = 808),
+            ),
+        )
+        val result = VoiceChatPrepare.verifyGroupChatInfoPage(snap, groupChat)
+        val diag = VoiceChatPrepare.summarizeGroupChatInfoDiag(true, true, snap.texts.size, result, "none")
+        assertTrue(result.ok)
+        assertTrue(diag.contains("info_lbl=1"))
+        assertTrue(diag.contains("info_vlen=${groupChat.length}"))
+        assertTrue(diag.contains("info_vph=0"))
+        assertTrue(diag.contains("info_tap=1|info_open=1|info_nodes="))
+        assertFalse(diag.contains(groupChat))
+        assertFalse(diag.any { it in '\u4e00'..'\u9fff' })
+    }
+
     @Test
     fun groupChatInfoRejectsNonWechatPackage() {
         val result = VoiceChatPrepare.verifyGroupChatInfoPage(
