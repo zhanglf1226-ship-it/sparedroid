@@ -180,7 +180,7 @@ class BotAccessibilityService : AccessibilityService() {
             if (current != null) {
                 val snap = snapshotVoiceWindow(current).first
                 if (!titleMatches(current, chat, false) &&
-                    !VoiceChatPrepare.hasConflictingPrivateHeader(snap.headerTexts, snap.topBarTexts, chat) &&
+                    !(snap.headerTexts + snap.topBarTexts).any(::hasGroupMemberCount) &&
                     snap.leftAvatarOwners.all { normalizeUiText(it) == normalizeUiText(chat) }
                 ) {
                     runCatching { verifyOpenedPrivateViaChatInfo(chat) }
@@ -357,7 +357,7 @@ class BotAccessibilityService : AccessibilityService() {
             it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it)
         } ?: return -1
         val snap = snapshotVoiceWindow(root).first
-        if (VoiceChatPrepare.hasConflictingPrivateHeader(snap.headerTexts, snap.topBarTexts, chat) ||
+        if ((snap.headerTexts + snap.topBarTexts).any(::hasGroupMemberCount) ||
             snap.leftAvatarOwners.any { normalizeUiText(it) != normalizeUiText(chat) }
         ) throw CmdError("confirm_mismatch", "当前窗口存在冲突私聊或群聊证据")
         val preHeaders = snap.headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isBenignHeaderNoise(it) }.toSet()
@@ -381,7 +381,7 @@ class BotAccessibilityService : AccessibilityService() {
             ) return@firstOrNull false
             val returned = snapshotVoiceWindow(it).first
             returned.packageName == PrivateShare.WECHAT &&
-                !VoiceChatPrepare.hasConflictingPrivateHeader(returned.headerTexts, returned.topBarTexts, chat) &&
+                !(returned.headerTexts + returned.topBarTexts).any(::hasGroupMemberCount) &&
                 returned.leftAvatarOwners.all { owner -> normalizeUiText(owner) == normalizeUiText(chat) } &&
                 returned.headerTexts.all { text ->
                     val clean = normalizeUiText(text)
