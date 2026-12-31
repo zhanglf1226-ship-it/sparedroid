@@ -1122,6 +1122,11 @@ class BotAccessibilityService : AccessibilityService() {
                 chatInfoVerified = { lastGroupChatInfoVerified },
                 chatInfoWindowId = { lastGroupChatInfoWindowId.takeIf { it >= 0 } },
                 chatInfoPreHeaders = { lastGroupChatInfoPreHeaders },
+                verifyViaChatInfo = if (isGroup) {
+                    { expectedWindowId ->
+                        runCatching { verifyOpenedGroupViaChatInfo(chat) == expectedWindowId }.getOrDefault(false)
+                    }
+                } else null,
                 readWindow = { expectedWindowId ->
                     fun findTargetRoot(): AccessibilityNodeInfo? {
                         val roots = appRoots()
@@ -2795,13 +2800,13 @@ class BotAccessibilityService : AccessibilityService() {
                 val descText = normalizeUiText(n.contentDescription?.toString())
                 if (txt.isNotEmpty()) {
                     topTarget.add(txt)
-                    if (r.centerY() < headerBottom && !isNavigationOrUnreadBadge(txt)) {
+                    if (r.centerY() < headerBottom && r.bottom <= headerBottom + 12 && !isBenignHeaderNoise(txt)) {
                         headerTarget.add(txt)
                     }
                 }
                 if (descText.isNotEmpty() && descText != txt) {
                     topTarget.add(descText)
-                    if (r.centerY() < headerBottom && !isNavigationOrUnreadBadge(descText)) {
+                    if (r.centerY() < headerBottom && r.bottom <= headerBottom + 12 && !isBenignHeaderNoise(descText)) {
                         headerTarget.add(descText)
                     }
                 }

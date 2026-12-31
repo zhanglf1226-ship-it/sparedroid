@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.tonieeie.sparedroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 31
-        versionName = "0.7.17-voice"
+        versionCode = 32
+        versionName = "0.7.18-voice"
     }
 
     buildTypes {
