@@ -484,6 +484,17 @@ object VoiceChatPrepare {
         composerReady: Boolean,
     ): Boolean = composerReady && exactGroupHeaderMatches(snapshot.headerTexts, expectedChat)
 
+    /** 已停留窗口的群聊预检只有在宽松标题命中且无其他群冲突时才可尝试聊天信息页。 */
+    fun shouldVerifyGroupChatInfoFromPrecheck(
+        snapshot: WindowSnapshot,
+        expectedChat: String,
+        composerReady: Boolean,
+        titleMatched: Boolean,
+    ): Boolean = composerReady &&
+        !exactGroupHeaderMatches(snapshot.headerTexts, expectedChat) &&
+        titleMatched &&
+        !hasConflictingGroupHeader(snapshot.headerTexts, snapshot.topBarTexts, expectedChat)
+
     /**
      * 发送文字前的自动态切回：若当前无输入框但底栏处于「按住 说话」态，
      * 自动点击左下角「切换到键盘」并轮询等待最多 [timeoutMs] 重新获取输入框。

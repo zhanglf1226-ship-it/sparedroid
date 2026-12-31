@@ -1455,6 +1455,30 @@ class VoiceChatPrepareTest {
                 composerReady = false,
             )
         )
+        assertTrue(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = snap,
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = true,
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = snap,
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = false,
+            )
+        )
+        assertFalse(
+            VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                snapshot = groupSnapshot(headers = listOf("其他群(5)", "盈峰AI投研实习(4)")),
+                expectedChat = groupChat,
+                composerReady = true,
+                titleMatched = true,
+            )
+        )
         val direct = assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyGroupChatWindow(snap, expectedChat = groupChat, expectedWindowId = 42)
         }

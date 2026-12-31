@@ -153,8 +153,20 @@ class BotAccessibilityService : AccessibilityService() {
                 if (VoiceChatPrepare.isGroupChatFastPathReady(snap, chat, composerReady = true)) {
                     return current.windowId
                 }
-                val verified = verifyOpenedGroupViaChatInfo(chat)
-                if (verified >= 0) return verified
+                if (VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                        snapshot = snap,
+                        expectedChat = chat,
+                        composerReady = true,
+                        titleMatched = titleMatches(current, chat, expectedGroup),
+                    )
+                ) {
+                    try {
+                        val verified = verifyOpenedGroupViaChatInfo(chat)
+                        if (verified >= 0) return verified
+                    } catch (_: CmdError) {
+                        resetGroupChatInfoVerification()
+                    }
+                }
             }
         }
         val entry = (if (app.isNotEmpty()) ChatRegistry.get(chat, app, expectedGroup)
@@ -273,6 +285,12 @@ class BotAccessibilityService : AccessibilityService() {
             }
         }
         return hit
+    }
+
+    private fun resetGroupChatInfoVerification() {
+        lastGroupChatInfoVerified = false
+        lastGroupChatInfoWindowId = -1
+        lastGroupChatInfoPreHeaders = emptySet()
     }
 
     private fun currentWechatRoot(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -858,8 +876,21 @@ class BotAccessibilityService : AccessibilityService() {
                     isChatComposerReady(it)
             }
             if (current != null) {
-                val verified = verifyOpenedGroupViaChatInfo(chat)
-                if (verified >= 0) return verified
+                val (snap, _) = snapshotVoiceWindow(current)
+                if (VoiceChatPrepare.shouldVerifyGroupChatInfoFromPrecheck(
+                        snapshot = snap,
+                        expectedChat = chat,
+                        composerReady = true,
+                        titleMatched = titleMatches(current, chat, expectedGroup),
+                    )
+                ) {
+                    try {
+                        val verified = verifyOpenedGroupViaChatInfo(chat)
+                        if (verified >= 0) return verified
+                    } catch (_: CmdError) {
+                        resetGroupChatInfoVerification()
+                    }
+                }
             }
         }
 
