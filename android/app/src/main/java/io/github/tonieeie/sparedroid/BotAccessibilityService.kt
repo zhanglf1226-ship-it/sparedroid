@@ -403,6 +403,21 @@ class BotAccessibilityService : AccessibilityService() {
             if (bottom.isNotEmpty()) append("|bottom=${bottom.joinToString(",")}")
             append('|')
             append(snapshotVerifyDiag(targetRoot, cleanChat, expectedGroup == true))
+            append('|')
+            append(headerShapeDiag(targetRoot, cleanChat))
+        }
+    }
+
+    /** 只输出标题带结构位，绝不写入聊天名或界面原文。 */
+    private fun headerShapeDiag(targetRoot: AccessibilityNodeInfo?, cleanChat: String): String {
+        if (targetRoot == null) {
+            return VoiceChatPrepare.summarizeHeaderShape(emptyList(), emptyList(), cleanChat)
+        }
+        return runCatching {
+            val snap = snapshotVoiceWindow(targetRoot).first
+            VoiceChatPrepare.summarizeHeaderShape(snap.headerTexts, snap.topBarTexts, cleanChat)
+        }.getOrElse {
+            VoiceChatPrepare.summarizeHeaderShape(emptyList(), emptyList(), cleanChat)
         }
     }
 
@@ -470,7 +485,13 @@ class BotAccessibilityService : AccessibilityService() {
             if (expectedGroup == false && dmHeaderRejectsGroup(topTexts)) return TitleMatchEvaluation(false, "rej_group_all_onscreen", top.size, yMin, yMax, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
             val matched = titleMatchesLegacy(root, chat, expectedGroup)
             val avatarBad = avatars.any { it != normalizeUiText(chat) }
-            TitleMatchEvaluation(matched, if (matched) "matched_tier1" else if (avatarBad) "rej_avatar_mismatch" else "rej_title_mismatch", top.size, yMin, yMax, avatars.size, avatarBad, 0)
+            val step = when {
+                matched -> "matched_tier1"
+                expectedGroup == true -> "rej_group_title_mismatch"
+                avatarBad -> "rej_avatar_mismatch"
+                else -> "rej_title_mismatch"
+            }
+            TitleMatchEvaluation(matched, step, top.size, yMin, yMax, avatars.size, avatarBad, 0)
         } catch (t: Throwable) {
             TitleMatchEvaluation(false, "rej_exception_${t.javaClass.simpleName}", top.size, top.minOfOrNull { it.second } ?: -1, top.maxOfOrNull { it.second } ?: -1, avatars.size, avatars.any { it != normalizeUiText(chat) }, 0)
         }

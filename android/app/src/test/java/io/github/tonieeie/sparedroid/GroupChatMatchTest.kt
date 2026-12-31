@@ -24,6 +24,37 @@ class GroupChatMatchTest {
         assertFalse(groupHeaderMatches(listOf("Felix"), "Felix", requireMemberCount = true))
         assertFalse(groupHeaderMatches(emptyList(), "Felix", requireMemberCount = true))
         assertFalse(groupHeaderMatches(listOf("别的群(8)"), "周末徒步群", requireMemberCount = true))
+        assertTrue(groupHeaderMatches(listOf("周末徒步群 (8)"), "周末徒步群", requireMemberCount = true))
+        assertTrue(groupHeaderMatches(listOf("周末徒步群(8) 消息免打扰"), "周末徒步群", requireMemberCount = true))
+        assertTrue(groupHeaderMatches(listOf("周末徒步群", "(8) 消息免打扰"), "周末徒步群", requireMemberCount = true))
+        assertFalse(groupHeaderMatches(listOf("周末徒步群(8) 二群"), "周末徒步群", requireMemberCount = true))
+        assertFalse(groupHeaderMatches(listOf("周末徒步群(1) 消息免打扰"), "周末徒步群", requireMemberCount = true))
+    }
+
+    @Test fun exactGroupHeaderAcceptsSpaceAndFixedStatusSuffix() {
+        assertTrue(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) 消息免打扰"), "盈峰AI投研实习"))
+        assertTrue(exactGroupHeaderMatches(listOf("盈峰AI投研实习 (6), 已置顶"), "盈峰AI投研实习"))
+        assertTrue(exactGroupHeaderMatches(listOf("盈峰AI投研实习", "(6) 消息免打扰"), "盈峰AI投研实习"))
+        assertTrue(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) Muted"), "盈峰AI投研实习"))
+    }
+
+    @Test fun exactGroupHeaderRejectsUnsafeStatusAndCountForms() {
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) 二群"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) 测试"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习(1) 消息免打扰"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习 消息免打扰"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("其他群(6) 消息免打扰"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI(6) 消息免打扰"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("盈峰AI投研实习(6) 消息免打扰", "其他群(8)"), "盈峰AI投研实习"))
+    }
+
+    @Test fun privateTitleMatchersStayUnchangedForDirectChat() {
+        assertTrue(titleNameMatches("盈峰AI投研实习", "盈峰AI投研实习"))
+        assertTrue(titleNameMatches("盈峰AI投研实习(6)", "盈峰AI投研实习"))
+        assertFalse(titleNameMatches("盈峰AI投研实习 (6)", "盈峰AI投研实习"))
+        assertFalse(hasGroupMemberCount("盈峰AI投研实习(6) 消息免打扰"))
+        assertFalse(dmHeaderRejectsGroup(listOf("盈峰AI投研实习(6) 消息免打扰")))
+        assertTrue(dmAvatarsMatchChat(emptyList(), listOf("盈峰AI投研实习"), "盈峰AI投研实习"))
     }
 
     @Test fun dmHeaderRejectsGroupMemberCountSuffix() {

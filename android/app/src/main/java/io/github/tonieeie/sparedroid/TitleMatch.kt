@@ -42,21 +42,104 @@ fun groupHeaderMatches(
 ): Boolean {
     if (chat.isBlank() || headerTexts.isEmpty()) return false
     val cleaned = headerTexts.map(::normalizeUiText).filter { it.isNotEmpty() && !isFixedNavigationLabel(it) }
-    val hasTitle = cleaned.any { titleNameMatches(it, chat) }
+    val hasTitle = cleaned.any { groupHeaderTitleHit(it, chat) }
     if (!hasTitle) return false
-    return !requireMemberCount || cleaned.any { hasGroupMemberCount(it) }
+    return !requireMemberCount || cleaned.any { hasAllowedGroupMemberCount(it) || hasGroupMemberCount(it) }
 }
 
 /** 顶栏出现群人数后缀 "(N)"（N >= 2）说明当前页是群聊，不得按 1:1 私聊放行。 */
 fun dmHeaderRejectsGroup(headerTexts: List<String>): Boolean =
     headerTexts.any { hasGroupMemberCount(normalizeUiText(it)) }
 
-private val GROUP_COUNT_ONLY = Regex("""^[(（](\d+)[)）]$""")
+private val ATTACHED_GROUP_COUNT = Regex("""^(.*?)[\s]*[(（](\d+)[)）](.*)$""")
+private val GROUP_STATUS_SEPARATOR = Regex("""^[\s,，、·•]+""")
+
+/**
+ * 微信群顶栏在人数括号后可能附带的固定状态词。只允许这些词的可重复组合，
+ * 其它尾巴（二群、测试、任意自定义备注）一律不认。
+ */
+internal val FIXED_GROUP_STATUS_SUFFIXES = listOf(
+    "Do Not Disturb",
+    "消息免打扰",
+    "已静音",
+    "已置顶",
+    "已折叠",
+    "免打扰",
+    "Muted",
+    "Pinned",
+    "Mute",
+    "静音",
+    "置顶",
+    "折叠",
+)
+
+private data class AttachedGroupCount(
+    val stem: String,
+    val count: Int,
+    val tail: String,
+)
+
+/** 拆出「群名 + 可选空白 + (N) + 尾巴」。没有人数括号时返回 null。 */
+private fun parseAttachedGroupCount(title: String): AttachedGroupCount? {
+    val text = normalizeUiText(title)
+    val match = ATTACHED_GROUP_COUNT.matchEntire(text) ?: return null
+    val count = match.groupValues[2].toIntOrNull() ?: return null
+    return AttachedGroupCount(
+        stem = normalizeUiText(match.groupValues[1]),
+        count = count,
+        tail = match.groupValues[3],
+    )
+}
+
+/** `(N)` 之后只允许空白、逗号、顿号、中点，以及 [FIXED_GROUP_STATUS_SUFFIXES] 的可重复组合。 */
+internal fun isAllowedGroupStatusTail(raw: String): Boolean {
+    var rest = raw.trim()
+    if (rest.isEmpty()) return true
+    var consumedStatus = false
+    while (rest.isNotEmpty()) {
+        val separator = GROUP_STATUS_SEPARATOR.find(rest)
+        if (separator != null) {
+            rest = rest.substring(separator.value.length)
+            if (rest.isEmpty()) return consumedStatus
+        }
+        val status = FIXED_GROUP_STATUS_SUFFIXES.firstOrNull { rest.startsWith(it, ignoreCase = true) }
+            ?: return false
+        val after = rest.substring(status.length)
+        if (after.isNotEmpty() && after.first().isLetter() && status.all { it.code < 128 }) return false
+        rest = after
+        consumedStatus = true
+    }
+    return consumedStatus
+}
+
+/** 人数 N>=2，且括号后没有尾巴，或尾巴只含固定微信状态词。 */
+internal fun hasAllowedGroupMemberCount(title: String): Boolean {
+    val parsed = parseAttachedGroupCount(title) ?: return false
+    return parsed.count >= 2 && isAllowedGroupStatusTail(parsed.tail)
+}
+
+/**
+ * 开群顶栏标题：保留原有 [titleNameMatches]，另外接受群名与人数括号之间的空白，
+ * 以及 `(N)` 之后仅跟固定状态尾巴。非白名单尾巴不能靠 `群名(` 前缀蒙混过关。
+ */
+private fun groupHeaderTitleHit(title: String, chat: String): Boolean {
+    val text = normalizeUiText(title)
+    val cleanChat = normalizeUiText(chat)
+    if (cleanChat.isEmpty() || text.isEmpty()) return false
+    val parsed = parseAttachedGroupCount(text)
+    if (parsed != null && parsed.stem == cleanChat) {
+        return isAllowedGroupStatusTail(parsed.tail)
+    }
+    if (!titleNameMatches(text, cleanChat)) return false
+    if (parsed != null && parsed.stem.isNotEmpty() && !isAllowedGroupStatusTail(parsed.tail)) return false
+    return true
+}
 
 /**
  * 语音群聊定窗用的精确群标题：归一化后必须等于目标群名，并带 N>=2 的人数后缀。
- * 接受单节点「群名(12)」/「群名（12）」，或拆成「群名」+「(12)」。
- * 不接受截短前缀、无人数后缀的同名私聊、其他群名，也不走头像兜底。
+ * 接受「群名(12)」「群名（12）」「群名 (12)」，以及人数括号后仅跟固定微信状态尾巴；
+ * 也接受拆成「群名」+「(12)」或「(12) 消息免打扰」。
+ * 不接受截短前缀、无人数后缀的同名私聊、其他群名、非白名单尾巴，也不走头像兜底。
  */
 fun exactGroupHeaderMatches(headerTexts: List<String>, chat: String): Boolean {
     val cleanChat = normalizeUiText(chat)
@@ -71,21 +154,15 @@ fun exactGroupHeaderMatches(headerTexts: List<String>, chat: String): Boolean {
             sawExactName = true
             continue
         }
-        val countOnly = GROUP_COUNT_ONLY.matchEntire(title)
-        if (countOnly != null) {
-            val count = countOnly.groupValues[1].toIntOrNull() ?: return false
-            if (count < 2) return false
+        val parsed = parseAttachedGroupCount(title)
+        if (parsed == null || parsed.count < 2 || !isAllowedGroupStatusTail(parsed.tail)) return false
+        if (parsed.stem.isEmpty()) {
             sawSplitCount = true
             continue
         }
-        val attached = MEMBER_COUNT.find(title)
-        if (attached != null && attached.range.last == title.lastIndex) {
-            val stem = normalizeUiText(title.substring(0, attached.range.first))
-            val count = attached.groupValues[1].toIntOrNull() ?: return false
-            if (stem == cleanChat && count >= 2) {
-                sawExactCounted = true
-                continue
-            }
+        if (parsed.stem == cleanChat) {
+            sawExactCounted = true
+            continue
         }
         return false
     }
