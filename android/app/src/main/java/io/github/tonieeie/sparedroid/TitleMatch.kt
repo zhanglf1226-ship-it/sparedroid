@@ -6,7 +6,7 @@ const val MIN_TITLE_PREFIX = 8
 private val MEMBER_COUNT = Regex("""\s*[(（](\d+)[)）]$""")
 private val TRAILING_ELLIPSIS = Regex("""[….。\s]+$""")
 private val AVATAR_SUFFIXES = listOf("头像", "'s profile photo", " profile photo")
-private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "Back", "More", "Chat info", "Chat Info")
+private val FIXED_NAVIGATION_LABELS = setOf("返回", "更多信息", "聊天信息", "更多", "浮窗", "Back", "More", "Chat info", "Chat Info")
 private val UNREAD_BADGE = Regex("^\\d{1,4}\\+?$")
 
 fun normalizeUiText(raw: String?): String = raw.orEmpty()

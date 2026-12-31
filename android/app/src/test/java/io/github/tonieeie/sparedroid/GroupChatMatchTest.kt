@@ -80,6 +80,20 @@ class GroupChatMatchTest {
         assertTrue(dmAvatarsMatchChat(emptyList(), listOf("盈峰AI投研实习"), "盈峰AI投研实习"))
     }
 
+    @Test fun floatWindowNavigationLabelIsIgnoredWithoutWideningGroupMatch() {
+        assertTrue(isNavigationOrUnreadBadge("浮窗"))
+        assertTrue(isNavigationOrUnreadBadge("30"))
+        assertTrue(exactGroupHeaderMatches(listOf("盈峰AI投研实习(4)", "浮窗", "30"), "盈峰AI投研实习"))
+        assertFalse(exactGroupHeaderMatches(listOf("其他群(5)", "浮窗"), "盈峰AI投研实习"))
+        assertTrue(
+            VoiceChatPrepare.hasConflictingGroupHeader(
+                headerTexts = listOf("其他群(5)", "浮窗"),
+                topBarTexts = listOf("其他群(5)", "浮窗"),
+                expectedChat = "盈峰AI投研实习",
+            )
+        )
+    }
+
     @Test fun dmHeaderRejectsGroupMemberCountSuffix() {
         assertTrue(dmHeaderRejectsGroup(listOf("Felix(3)")))
         assertTrue(dmHeaderRejectsGroup(listOf("Felix（5）")))
