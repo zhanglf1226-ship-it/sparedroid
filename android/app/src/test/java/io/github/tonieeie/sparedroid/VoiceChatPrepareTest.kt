@@ -1624,6 +1624,70 @@ class VoiceChatPrepareTest {
     }
 
     @Test
+    fun returnedHeaderAcceptsPreexistingElevenCharUiText() {
+        val preexisting = "微信原生界面元素甲乙丙"
+        assertEquals(11, preexisting.length)
+        val receipt = VoiceChatPrepare.prepare(
+            chat = groupChat,
+            isGroup = true,
+            openChat = { _, _ -> 42 },
+            readWindow = { groupSnapshot(headers = listOf(preexisting)) },
+            clickNode = { true },
+            waitForHold = { _, probe -> probe() },
+            nowMs = { 1_798_650_000_000L },
+            chatInfoVerified = { true },
+            chatInfoWindowId = { 42 },
+            chatInfoPreHeaders = { setOf(preexisting) },
+        )
+        assertEquals(groupChat, receipt.verifiedTitle)
+        assertTrue(receipt.isGroup)
+    }
+
+    @Test
+    fun returnedHeaderRejectsContactMissingFromPreHeaders() {
+        val preexisting = "微信原生界面元素甲乙丙"
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf("Alice")),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+                verifiedPreHeaders = setOf(preexisting),
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun returnedHeaderStillRejectsOtherGroupEvenIfListedInPreHeaders() {
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                groupSnapshot(headers = listOf("其他群(5)")),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+                verifiedPreHeaders = setOf("其他群(5)"),
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
+    fun returnedHeaderRejectsWindowChangeEvenWithPreHeaders() {
+        val preexisting = "微信原生界面元素甲乙丙"
+        val err = assertThrows(CmdError::class.java) {
+            VoiceChatPrepare.verifyGroupChatWindow(
+                snapshot(windowId = 101, headers = listOf(preexisting), nodes = listOf(holdNode())),
+                expectedChat = groupChat,
+                verifiedViaChatInfo = true,
+                verifiedWindowId = 42,
+                verifiedPreHeaders = setOf(preexisting),
+            )
+        }
+        assertEquals("confirm_mismatch", err.code)
+    }
+
+    @Test
     fun returnedHeaderAcceptsWechatTimeSeparators() {
         for (stamp in listOf("10:08", "昨天 22:15", "12月31日 10:08", "2026年12月30日")) {
             VoiceChatPrepare.verifyGroupChatWindow(
