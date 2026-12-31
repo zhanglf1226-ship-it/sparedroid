@@ -579,7 +579,7 @@ object VoiceChatPrepare {
             return
         }
         if (chatInfoVerified && chatInfoWindowId >= 0 && snapshot.windowId == chatInfoWindowId) {
-            if (hasConflictingPrivateHeader(snapshot.headerTexts, snapshot.topBarTexts, cleanChat) ||
+            if ((snapshot.headerTexts + snapshot.topBarTexts).any(::hasGroupMemberCount) ||
                 snapshot.leftAvatarOwners.any { normalizeUiText(it) != cleanChat }
             ) throw CmdError("confirm_mismatch", "聊天信息页核验后私聊标题或头像发生变化，已中止")
             val normalizedPre = verifiedPreHeaders.map(::normalizeUiText).filter { it.isNotEmpty() }.toSet()
@@ -1179,7 +1179,7 @@ object VoiceChatPrepare {
                 if (!viaChatInfo && firstError.code == "confirm_mismatch" &&
                     first.packageName == WECHAT_PACKAGE && first.windowId == openedWindowId &&
                     (if (isGroup) !hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
-                     else !hasConflictingPrivateHeader(first.headerTexts, first.topBarTexts, cleanChat)) &&
+                     else !(first.headerTexts + first.topBarTexts).any(::hasGroupMemberCount)) &&
                     verifyViaChatInfo != null
                 ) {
                     val verified = runCatching { verifyViaChatInfo(openedWindowId) }.getOrDefault(false)
@@ -1205,7 +1205,7 @@ object VoiceChatPrepare {
                 if (first.packageName != WECHAT_PACKAGE ||
                     first.windowId != openedWindowId ||
                     (if (isGroup) hasConflictingGroupHeader(first.headerTexts, first.topBarTexts, cleanChat)
-                     else hasConflictingPrivateHeader(first.headerTexts, first.topBarTexts, cleanChat))
+                     else (first.headerTexts + first.topBarTexts).any(::hasGroupMemberCount))
                 ) {
                     throw firstError
                 }
@@ -1216,7 +1216,7 @@ object VoiceChatPrepare {
                         ?: return@repeat
                     if (retry.packageName != WECHAT_PACKAGE || retry.windowId != openedWindowId ||
                         (if (isGroup) hasConflictingGroupHeader(retry.headerTexts, retry.topBarTexts, cleanChat)
-                         else hasConflictingPrivateHeader(retry.headerTexts, retry.topBarTexts, cleanChat))
+                         else (retry.headerTexts + retry.topBarTexts).any(::hasGroupMemberCount))
                     ) {
                         throw CmdError("confirm_mismatch", "聊天信息页核验后窗口或群标题发生变化，已中止")
                     }

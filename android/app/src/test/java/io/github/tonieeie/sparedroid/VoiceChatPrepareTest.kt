@@ -2064,6 +2064,13 @@ class VoiceChatPrepareTest {
         assertThrows(CmdError::class.java) {
             VoiceChatPrepare.verifyPrivateChatWindow(snapshot(headers = listOf("新未核验文本")), "0xFehling", chatInfoVerified = true, chatInfoWindowId = 42)
         }
+        VoiceChatPrepare.verifyPrivateChatWindow(
+            snapshot(headers = emptyList(), topBar = listOf("浮窗", "32", "长文复盘", "可按住 转文字")),
+            "0xFehling",
+            expectedWindowId = 42,
+            chatInfoVerified = true,
+            chatInfoWindowId = 42,
+        )
     }
 
     @Test
