@@ -44,6 +44,14 @@ class BotAccessibilityService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var cfg: Config
     private var lastAutoDumpAt = 0L
+    private val foregroundTracker = ForegroundChatTracker(ForegroundChatObserver.sharedDeduper)
+    @Volatile private var foregroundScanPending = false
+    @Volatile private var foregroundScanFirstQueuedAt = 0L
+    private val foregroundScanRunnable = Runnable {
+        foregroundScanPending = false
+        foregroundScanFirstQueuedAt = 0L
+        runCatching { scanForegroundWechatChat() }
+    }
 
     override fun onServiceConnected() {
         cfg = Config(this)
@@ -65,13 +73,140 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun markDisconnected() {
+        cancelForegroundScan()
+        foregroundTracker.reset()
         ownerFlow.disconnect()
         if (instance === this) instance = null
         Status.accessibilityConnected = false
         Status.error("无障碍服务被关闭")
     }
 
-    override fun onInterrupt() = ownerFlow.disconnect()
+    override fun onInterrupt() {
+        cancelForegroundScan()
+        foregroundTracker.reset()
+        ownerFlow.disconnect()
+    }
+
+    fun notifyCommandBusy() {
+        cancelForegroundScan()
+        foregroundTracker.onCommandBusy()
+    }
+
+    fun notifyCommandFinished() {
+        cancelForegroundScan()
+        foregroundTracker.reset()
+    }
+
+    private fun cancelForegroundScan() {
+        main.removeCallbacks(foregroundScanRunnable)
+        foregroundScanPending = false
+        foregroundScanFirstQueuedAt = 0L
+    }
+
+    private fun scheduleForegroundScan() {
+        val now = System.currentTimeMillis()
+        if (foregroundScanPending && (now - foregroundScanFirstQueuedAt) >= 1_200L) {
+            return
+        }
+        main.removeCallbacks(foregroundScanRunnable)
+        if (!foregroundScanPending) {
+            foregroundScanFirstQueuedAt = now
+        }
+        foregroundScanPending = true
+        main.postDelayed(foregroundScanRunnable, 650L)
+    }
+
+    private fun scanForegroundWechatChat() {
+        if (!::cfg.isInitialized) return
+        if (CommandRunner.busy || OwnerCapture.active || OwnerLane.local.active) {
+            foregroundTracker.onCommandBusy()
+            return
+        }
+        if (PrivateShare.WECHAT !in cfg.apps) {
+            foregroundTracker.onForegroundLeft()
+            return
+        }
+        val selected = selectForegroundTargetWindow(PrivateShare.WECHAT)
+        if (selected == null) {
+            foregroundTracker.onForegroundLeft()
+            return
+        }
+        val root = selected.first
+        if (!isChatComposerReady(root)) {
+            foregroundTracker.onForegroundLeft()
+            return
+        }
+        val frame = buildForegroundChatFrame(root)
+        val emissions = foregroundTracker.observe(frame, cfg.botName, System.currentTimeMillis())
+        for (emission in emissions) {
+            val payload = JSONObject().apply {
+                put("source", "foreground_a11y")
+                put("foreground_verified", true)
+                put("foreground_seq", emission.seq)
+                put("package", PrivateShare.WECHAT)
+                put("post_time", emission.observedAtMs)
+                put("chat", emission.chat)
+                put("title", emission.chat)
+                put("text", emission.text)
+                put("is_group", emission.isGroup)
+                put("mentioned", emission.mentioned)
+                put("can_reply", false)
+                put("can_quick_reply", false)
+            }
+            EventQueue.get(this).enqueue("notification", payload, cfg.deviceId)
+        }
+    }
+
+    private fun buildForegroundChatFrame(root: AccessibilityNodeInfo): ForegroundChatFrame {
+        val m = resources.displayMetrics
+        val headerBottom = voiceSnapshotHeaderBottom(root)
+        var composerTop = (m.heightPixels * 0.85).toInt()
+        val rect = Rect()
+        findEditable(root)?.let { ed ->
+            ed.getBoundsInScreen(rect)
+            if (rect.top > headerBottom) composerTop = minOf(composerTop, rect.top)
+        }
+        findVoiceHoldButton(root)?.let { hold ->
+            hold.getBoundsInScreen(rect)
+            if (rect.top > headerBottom) composerTop = minOf(composerTop, rect.top)
+        }
+        val snap = snapshotVoiceWindow(root).first
+        val visibleNodes = mutableListOf<ChatTextNode>()
+        val allOnScreenNodes = mutableListOf<ChatTextNode>()
+        TreeDumper.walk(root) { n ->
+            if (n.isEditable) return@walk
+            val txt = n.text?.toString()
+            val desc = n.contentDescription?.toString()
+            if (txt.isNullOrBlank() && desc.isNullOrBlank()) return@walk
+            n.getBoundsInScreen(rect)
+            if (!isOnScreenBounds(rect)) return@walk
+            if (rect.centerY() !in headerBottom until composerTop) return@walk
+            val item = ChatTextNode(
+                text = txt,
+                contentDescription = desc,
+                left = rect.left,
+                top = rect.top,
+                right = rect.right,
+                bottom = rect.bottom,
+                editable = n.isEditable,
+                clickable = n.isClickable,
+            )
+            allOnScreenNodes.add(item)
+            if (n.isVisibleToUser) visibleNodes.add(item)
+        }
+        return ForegroundChatFrame(
+            windowId = root.windowId,
+            packageName = root.packageName?.toString(),
+            composerReady = true,
+            screenWidth = m.widthPixels,
+            screenHeight = m.heightPixels,
+            headerBottom = headerBottom,
+            composerTop = composerTop,
+            headerTexts = snap.headerTexts,
+            topBarTexts = snap.topBarTexts,
+            nodes = visibleNodes.ifEmpty { allOnScreenNodes },
+        )
+    }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         // 系统回调里抛出的异常会让整个 App 崩掉，有的手机会顺手把崩过的无障碍服务关掉。
@@ -84,11 +219,37 @@ class BotAccessibilityService : AccessibilityService() {
 
     private fun onEvent(e: AccessibilityEvent) {
         if (OwnerCapture.active || OwnerLane.local.active) {
+            cancelForegroundScan()
+            foregroundTracker.onCommandBusy()
             runCatching { ownerFlow.event(e) }.onFailure { ownerFlow.disconnect() }
             return
         }
-        if (e.packageName?.toString() !in cfg.apps) return
+        val pkg = e.packageName?.toString()
+        if (pkg !in cfg.apps) {
+            if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                pkg != null &&
+                appRoots().none { it.packageName?.toString() == PrivateShare.WECHAT }
+            ) {
+                cancelForegroundScan()
+                foregroundTracker.onForegroundLeft()
+            }
+            return
+        }
         Status.lastWeComEventAt = System.currentTimeMillis()
+
+        if (CommandRunner.busy) {
+            cancelForegroundScan()
+            foregroundTracker.onCommandBusy()
+            return
+        }
+
+        if (pkg == PrivateShare.WECHAT &&
+            (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        ) {
+            scheduleForegroundScan()
+        }
 
         // 侦察模式：每换一个界面，等内容加载完再导出整棵树。执行指令期间不导，免得刷屏。
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -175,16 +336,21 @@ class BotAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        if (expectedGroup == false) {
+        if (expectedGroup == false && (app.isEmpty() || app == PrivateShare.WECHAT)) {
             val current = appRoots().firstOrNull { it.packageName?.toString() == PrivateShare.WECHAT && isChatComposerReady(it) }
             if (current != null) {
+                if (titleMatches(current, chat, false)) {
+                    return current.windowId
+                }
                 val snap = snapshotVoiceWindow(current).first
-                if (!titleMatches(current, chat, false) &&
-                    !(snap.headerTexts + snap.topBarTexts).any(::hasGroupMemberCount) &&
+                if (!(snap.headerTexts + snap.topBarTexts).any(::hasGroupMemberCount) &&
+                    !VoiceChatPrepare.hasConflictingPrivateHeader(snap.headerTexts, snap.topBarTexts, chat) &&
                     snap.leftAvatarOwners.all { normalizeUiText(it) == normalizeUiText(chat) }
                 ) {
-                    runCatching { verifyOpenedPrivateViaChatInfo(chat) }
+                    val verified = runCatching { verifyOpenedPrivateViaChatInfo(chat) }
                         .onFailure { resetPrivateChatInfoVerification() }
+                        .getOrDefault(-1)
+                    if (verified >= 0) return verified
                 }
             }
         }

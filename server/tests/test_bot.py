@@ -373,3 +373,45 @@ def test_send_chat_media_serves_bytes_only_after_phone_fetches_command(make_bot,
     assert cmd["args"]["kind"] == "image"
     assert cmd["args"]["path"] == f"files/{cid}"
     assert bot.file(cid) == payload
+
+
+def test_foreground_a11y_group_mention_enqueues_snapshot_with_allow_search(make_bot):
+    bot, _ = make_bot(apps=(WECHAT,))
+    # Unverified foreground_a11y with can_reply=False must be rejected.
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": False,
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": False,
+        "text": "Alice: @mybot 营业时间是几点",
+    })])
+    assert bot.commands() == []
+
+    # Verified foreground_a11y group mention enqueues snapshot with allow_search=True and is_group=True.
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": True,
+        "foreground_seq": 7,
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": False,
+        "text": "Alice: @mybot 营业时间是几点",
+    })])
+    [snap] = bot.commands()
+    assert snap["type"] == "snapshot"
+    assert snap["args"]["chat"] == CHAT
+    assert snap["args"]["app"] == WECHAT
+    assert snap["args"]["is_group"] is True
+    assert snap["args"]["allow_search"] is True
+    stored_cmd = bot.store.command(snap["id"])
+    assert stored_cmd["context"]["source"] == "foreground_a11y"
+    assert stored_cmd["context"]["foreground_seq"] == 7
+
+    report(bot, snap, screen=screen(BUBBLE))
+    [reply] = bot.commands()
+    assert reply["type"] == "send_text" and reply["args"]["app"] == WECHAT

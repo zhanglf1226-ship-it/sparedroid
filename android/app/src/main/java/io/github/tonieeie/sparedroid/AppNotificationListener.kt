@@ -83,7 +83,25 @@ class AppNotificationListener : NotificationListenerService() {
             ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName, registryGroup)
         }
 
+        val nowMs = System.currentTimeMillis()
+        if (chat != null && sbn.packageName == PrivateShare.WECHAT) {
+            val dedupText = bigText ?: text ?: ticker ?: ""
+            val dedupGroup = group ?: mentioned
+            if (!ForegroundChatObserver.sharedDeduper.shouldEmit(
+                    source = InboundSource.NOTIFICATION,
+                    chat = chat,
+                    rawText = dedupText,
+                    isGroup = dedupGroup,
+                    nowMs = nowMs,
+                )
+            ) {
+                Status.lastNotificationAt = nowMs
+                return
+            }
+        }
+
         val payload = JSONObject().apply {
+            put("source", "notification")
             put("key", sbn.key)
             put("package", sbn.packageName)
             put("post_time", sbn.postTime)
@@ -104,7 +122,7 @@ class AppNotificationListener : NotificationListenerService() {
             messagingStyle(ex)?.let { put("messages", it) }
         }
 
-        Status.lastNotificationAt = System.currentTimeMillis()
+        Status.lastNotificationAt = nowMs
         EventQueue.get(this).enqueue("notification", payload, cfg.deviceId)
     }
 

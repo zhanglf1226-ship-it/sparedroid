@@ -204,12 +204,17 @@ class Bot:
         if not self.cfg.works_in(chat):
             log.info("mentioned in %r, which is not in SPAREDROID_CHATS; ignoring", chat)
             return
-        if not p.get("can_reply"):
+        is_fg_a11y = p.get("source") == "foreground_a11y" and bool(p.get("foreground_verified"))
+        if not p.get("can_reply") and not is_fg_a11y:
             log.warning("notification from %r has no way to open the chat", chat)
             return
         sender, content = split_notification(p.get("text") or p.get("ticker") or "")
         log.info("%s mentioned the bot in %r; reading the chat", sender, chat)
         snap_args: dict = {"chat": chat, "app": app}
+        if isinstance(p.get("is_group"), bool):
+            snap_args["is_group"] = p["is_group"]
+        if is_fg_a11y:
+            snap_args["allow_search"] = True
         if self.cfg.capture_media and "media_context" in self.cfg.features:
             recent_media = (time.monotonic() - self._recent_media_at.get(chat, -9999.0)) <= 120.0
             lowered = content.casefold()
@@ -227,8 +232,12 @@ class Bot:
             if recent_media or doc_hinted:
                 snap_args["capture_documents"] = True
                 snap_args["max_documents"] = self.cfg.max_media_per_turn
-        self.store.enqueue("snapshot", snap_args, ttl_s=READ_TTL_S,
-                           context={"purpose": "read", "sender": sender, "content": content, "app": app})
+        snap_ctx: dict = {"purpose": "read", "sender": sender, "content": content, "app": app}
+        if is_fg_a11y:
+            snap_ctx["source"] = "foreground_a11y"
+            if p.get("foreground_seq") is not None:
+                snap_ctx["foreground_seq"] = p["foreground_seq"]
+        self.store.enqueue("snapshot", snap_args, ttl_s=READ_TTL_S, context=snap_ctx)
 
     def _on_result(self, p: dict) -> None:
         ok = bool(p.get("ok"))

@@ -167,6 +167,7 @@ object CommandRunner {
         busy = true
         var touchedUi = false
         val svc = BotAccessibilityService.instance
+        svc?.notifyCommandBusy()
 
         try {
             if (blocked || OwnerCapture.active || OwnerLane.local.active) {
@@ -382,7 +383,7 @@ object CommandRunner {
                 "snapshot" -> {
                     val chat = args.getString("chat")
                     touchedUi = true
-                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup)
+                    val winId = svc.openChat(chat, args.optString("app"), expectedGroup, allowSearch)
                     // 等消息列表渲染完并自然停留片刻，避免闪进闪退
                     Thread.sleep(ThreadLocalRandom.current().nextLong(900, 1_801))
                     result.put("chat", chat)
@@ -547,6 +548,7 @@ object CommandRunner {
                 }
             }
             runCatching { svc?.releaseScreen() } // 放手，之后按系统设置自己熄屏
+            runCatching { svc?.notifyCommandFinished() }
             busy = false
             EventQueue.get(ctx).enqueue("command_result", result, Config(ctx).deviceId)
         }
