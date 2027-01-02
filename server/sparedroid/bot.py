@@ -43,24 +43,28 @@ WECOM, WECHAT = "com.tencent.wework", "com.tencent.mm"
 CHAT_APPS = (WECOM, WECHAT)  # apps whose groups the @mention flow works in (open chat, type, tap Send)
 PHONE_SILENT_AFTER_S = 300
 CROSS_SOURCE_DEDUP_WINDOW_S = 15.0
+_INVISIBLE_MENTION_CHARS = str.maketrans(
+    {"\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "", "\u00a0": " "}
+)
 
 
 def _contains_bot_mention(text: str, bot_name: str) -> bool:
     """Boundary-aware check for ``@bot_name`` (rejects ``@bot2`` and ``foo@bot``)."""
-    clean_bot = bot_name.strip()
-    if not text or not clean_bot:
+    clean_text = text.translate(_INVISIBLE_MENTION_CHARS)
+    clean_bot = bot_name.translate(_INVISIBLE_MENTION_CHARS).strip()
+    if not clean_text or not clean_bot:
         return False
     needle = f"@{clean_bot}"
     start = 0
     while True:
-        idx = text.find(needle, start)
+        idx = clean_text.find(needle, start)
         if idx < 0:
             return False
-        before_ok = idx == 0 or text[idx - 1].isspace() or (
-            not text[idx - 1].isalnum() and text[idx - 1] not in "_.-+%"
+        before_ok = idx == 0 or clean_text[idx - 1].isspace() or (
+            not clean_text[idx - 1].isalnum() and clean_text[idx - 1] not in "_.-+%"
         )
         end = idx + len(needle)
-        after_ok = end == len(text) or text[end].isspace()
+        after_ok = end == len(clean_text) or clean_text[end].isspace()
         if before_ok and after_ok:
             return True
         start = idx + 1
@@ -233,25 +237,31 @@ class Bot:
         if is_fg_source and p.get("foreground_verified") is not True:
             log.warning("rejected unverified foreground_a11y event from %r", chat)
             return
+        texts = [v for k in ("text", "big_text", "ticker") if isinstance(v := p.get(k), str) and v]
+        at_bot = bool(self.cfg.bot_name.strip()) and any(
+            _contains_bot_mention(t, self.cfg.bot_name) for t in texts
+        )
+        # Never blindly trust the phone's `mentioned` boolean: older or loose clients may set
+        # mentioned=True on substring collisions (@bot2, @bot_dev, @我们, @我, etc.).
+        # For foreground_a11y events, also require the phone's explicit boolean `mentioned is True`
+        # so verified 1:1 DMs stay on the DM path even if the text mentions `@bot_name`.
+        effective_mentioned = at_bot and (not is_fg_source or p.get("mentioned") is True)
         self.store.add_notification(app=app, chat=chat, title=p.get("title") or "",
-                                    text=p.get("big_text") or p.get("text") or "", mentioned=bool(p.get("mentioned")))
+                                    text=p.get("big_text") or p.get("text") or "", mentioned=effective_mentioned)
         if chat and app in CHAT_APPS:
             # Which app this chat lives in, for replies and files sent later (even days later).
             self.store.set_meta(f"chat_app:{chat}", app)
         self._hook("on_notification", Notification(
             app=app, title=p.get("title") or "", text=p.get("big_text") or p.get("text") or "",
-            chat=chat, mentioned=bool(p.get("mentioned")), posted_at=(p.get("post_time") or 0) / 1000, raw=p))
-        # The phone only knows the bot name it was configured with, and some notifications lack the
-        # "[有人@我]" marker. Check again with the server's name: either side recognising it counts.
-        texts = [p.get(k) or "" for k in ("text", "big_text", "ticker")]
+            chat=chat, mentioned=effective_mentioned, posted_at=(p.get("post_time") or 0) / 1000, raw=p))
         if chat and any(("[图片]" in t or "[文件]" in t) for t in texts):
             self._recent_media_at[chat] = time.monotonic()
-        at_bot = bool(self.cfg.bot_name) and any(_contains_bot_mention(t, self.cfg.bot_name) for t in texts)
-        if not (p.get("mentioned") or at_bot):
+        if not effective_mentioned:
             if chat and self.cfg.works_in(chat):
                 # Log (briefly) so "someone wrote but the bot ignored it" can be traced later.
-                log.info("notification in %r without a recognised @%s (phone flag=%s): %s", chat,
-                         self.cfg.bot_name or "bot", p.get("mentioned"), " ".join(texts[0].split())[:40])
+                preview = " ".join(texts[0].split())[:40] if texts else ""
+                log.info("notification in %r without a recognised @%s (phone flag=%r): %s", chat,
+                         self.cfg.bot_name or "bot", p.get("mentioned"), preview)
             return
         if not self.cfg.works_in(chat):
             log.info("mentioned in %r, which is not in SPAREDROID_CHATS; ignoring", chat)

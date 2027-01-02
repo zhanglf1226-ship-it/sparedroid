@@ -575,6 +575,19 @@ object ForegroundChatObserver {
     }
 
     /**
+     * Exact boundary-aware mention check for system notification fields
+     * (`text`, `big_text`, `ticker`).
+     *
+     * Uses the same prefix/suffix token-boundary rules as [isGroupMentioned] so
+     * substring collisions (`@bot2`, `@bot_dev`, `@bot小助手`, `foo@bot`) and
+     * plain-text `@我们` / `@我` / `[有人@我]` never set `mentioned=true`.
+     */
+    fun isNotificationMentioned(texts: Iterable<String?>, botName: String): Boolean {
+        if (normalizeUiText(botName).isEmpty()) return false
+        return texts.any { raw -> raw != null && isGroupMentioned(raw, botName) }
+    }
+
+    /**
      * Decide whether an accessibility event should schedule a foreground WeChat scan
      * or reset the foreground baseline (including when switching to another controlled
      * app such as WeCom).

@@ -61,11 +61,10 @@ class AppNotificationListener : NotificationListenerService() {
 
         val cfg = Config(this)
         if (sbn.packageName !in cfg.apps) return
-        val haystack = listOfNotNull(title, text, bigText, ticker)
-        val mentioned = haystack.any { s ->
-            s.contains("[有人@我]") || s.contains("@我") ||
-                (cfg.botName.isNotEmpty() && s.contains("@${cfg.botName}"))
-        }
+        val mentioned = ForegroundChatObserver.isNotificationMentioned(
+            texts = listOfNotNull(text, bigText, ticker),
+            botName = cfg.botName,
+        )
 
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
         @Suppress("DEPRECATION")

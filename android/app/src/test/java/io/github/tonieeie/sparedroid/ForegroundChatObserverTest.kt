@@ -518,6 +518,70 @@ class ForegroundChatObserverTest {
     }
 
     @Test
+    fun notificationMentionRequiresExactTokenBoundaries() {
+        // Real system notification formats with exact @botName boundaries match.
+        assertTrue(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf("[有人@我]Alice : @Zzzlf 看下状态"),
+                "Zzzlf",
+            )
+        )
+        assertTrue(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf("[3条][有人@我]Bob Li : @Zzzlf 你好"),
+                "Zzzlf",
+            )
+        )
+        assertTrue(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf("[2条]Alice: @Zzzlf\u2005看下状态"),
+                "Zzzlf",
+            )
+        )
+        assertTrue(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf("[3条]王经理：@Zzzlf 下单"),
+                "Zzzlf",
+            )
+        )
+        assertTrue(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf(null, "Alice: 截断", "Alice: @Zzzlf 完整正文"),
+                "Zzzlf",
+            )
+        )
+
+        // Substring collisions, @我们, @我, and [有人@我] without exact @botName MUST NOT match.
+        val collisions = listOf(
+            "Alice: @Zzzlf2 看下状态",
+            "Alice: @Zzzlf_dev 看下状态",
+            "Alice: @Zzzlf小助手 看下状态",
+            "Alice: foo@Zzzlf 看下状态",
+            "Alice: @我们 去吃饭",
+            "Alice: @我 看看",
+            "Alice: 别@我了",
+            "Alice: 手机弹了[有人@我]",
+            "[有人@我]Alice : @Zzzlf2 看下状态",
+            "[有人@我]Alice : @Zzzlf_dev 看下状态",
+            "[有人@我]Alice : @我们 去吃饭",
+            "[有人@我]Alice : @我 看看",
+            "[有人@我]Alice : @所有人 明天放假",
+        )
+        for (sample in collisions) {
+            assertFalse(
+                "expected false for notification text: $sample",
+                ForegroundChatObserver.isNotificationMentioned(listOf(sample), "Zzzlf"),
+            )
+        }
+        assertFalse(
+            ForegroundChatObserver.isNotificationMentioned(
+                listOf("[有人@我]Alice : @Zzzlf 看下状态"),
+                "",
+            )
+        )
+    }
+
+    @Test
     fun incomingMessagesEqualToUiChromeWordsAreNotDropped() {
         val tracker = ForegroundChatTracker(InboundMessageDeduper())
         val initial = frame(
