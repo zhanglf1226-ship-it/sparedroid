@@ -377,17 +377,37 @@ def test_send_chat_media_serves_bytes_only_after_phone_fetches_command(make_bot,
 
 def test_foreground_a11y_group_mention_enqueues_snapshot_with_allow_search(make_bot):
     bot, _ = make_bot(apps=(WECHAT,))
-    # Unverified foreground_a11y with can_reply=False must be rejected.
-    bot.handle_events([ev("notification", {
-        "source": "foreground_a11y",
-        "foreground_verified": False,
-        "package": WECHAT,
-        "chat": CHAT,
-        "is_group": True,
-        "mentioned": True,
-        "can_reply": False,
-        "text": "Alice: @mybot 营业时间是几点",
-    })])
+    # Unverified or non-bool foreground_verified (even with can_reply=True) must be rejected.
+    for bad_verified, can_reply in (
+        (False, False),
+        (False, True),
+        (None, True),
+        ("false", False),
+        ("true", False),
+        (1, False),
+    ):
+        bot.handle_events([ev("notification", {
+            "source": "foreground_a11y",
+            "foreground_verified": bad_verified,
+            "package": WECHAT,
+            "chat": CHAT,
+            "is_group": True,
+            "mentioned": True,
+            "can_reply": can_reply,
+            "text": "Alice: @mybot 营业时间是几点",
+        })])
+    assert bot.commands() == []
+
+    # Substring collisions (@mybot2, foo@mybot) must not trigger server-side mention detection.
+    for fake_text in ("Alice: @mybot2 营业时间是几点", "Alice: foo@mybot 营业时间是几点"):
+        bot.handle_events([ev("notification", {
+            "package": WECHAT,
+            "chat": CHAT,
+            "is_group": True,
+            "mentioned": False,
+            "can_reply": True,
+            "text": fake_text,
+        })])
     assert bot.commands() == []
 
     # Verified foreground_a11y group mention enqueues snapshot with allow_search=True and is_group=True.
@@ -395,6 +415,7 @@ def test_foreground_a11y_group_mention_enqueues_snapshot_with_allow_search(make_
         "source": "foreground_a11y",
         "foreground_verified": True,
         "foreground_seq": 7,
+        "foreground_session_id": "sess-abc123",
         "package": WECHAT,
         "chat": CHAT,
         "is_group": True,
@@ -411,6 +432,35 @@ def test_foreground_a11y_group_mention_enqueues_snapshot_with_allow_search(make_
     stored_cmd = bot.store.command(snap["id"])
     assert stored_cmd["context"]["source"] == "foreground_a11y"
     assert stored_cmd["context"]["foreground_seq"] == 7
+    assert stored_cmd["context"]["foreground_session_id"] == "sess-abc123"
+
+    # Cross-source duplicate from real notification within 15s is suppressed.
+    bot.handle_events([ev("notification", {
+        "source": "notification",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": True,
+        "text": "[有人@我]Alice : @mybot 营业时间是几点",
+    })])
+    assert bot.commands() == []
+
+    # Consecutive identical group @mention on foreground_a11y IS enqueued.
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": True,
+        "foreground_seq": 8,
+        "foreground_session_id": "sess-abc123",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": False,
+        "text": "Alice: @mybot 营业时间是几点",
+    })])
+    [snap2] = bot.commands()
+    assert snap2["type"] == "snapshot"
 
     report(bot, snap, screen=screen(BUBBLE))
     [reply] = bot.commands()

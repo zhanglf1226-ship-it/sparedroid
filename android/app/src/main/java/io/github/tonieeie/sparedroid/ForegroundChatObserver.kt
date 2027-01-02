@@ -1,5 +1,6 @@
 package io.github.tonieeie.sparedroid
 
+import java.util.UUID
 import kotlin.math.abs
 
 /**
@@ -8,6 +9,15 @@ import kotlin.math.abs
 enum class InboundSource {
     NOTIFICATION,
     FOREGROUND_A11Y,
+}
+
+/**
+ * Action to take for an accessibility event with respect to foreground WeChat observation.
+ */
+enum class ForegroundEventAction {
+    NONE,
+    RESET_BASELINE,
+    SCHEDULE_SCAN,
 }
 
 /**
@@ -53,6 +63,7 @@ data class ForegroundChatFrame(
     val headerTexts: List<String>,
     val topBarTexts: List<String>,
     val nodes: List<ChatTextNode>,
+    val verifiedPrivateChat: String? = null,
 )
 
 data class ResolvedForegroundChat(
@@ -74,6 +85,7 @@ data class ForegroundEmission(
     val mentioned: Boolean,
     val seq: Long,
     val observedAtMs: Long,
+    val sessionId: String = "",
 )
 
 /**
@@ -346,13 +358,18 @@ object ForegroundChatObserver {
             return ResolvedForegroundChat(chat = headerName, isGroup = false)
         }
 
-        // WeChat 8.0.52+ hidden DM header fallback: require exactly 1 unique left avatar owner.
-        if (distinctLeftAvatars.size != 1) return null
-        val owner = distinctLeftAvatars.single()
+        // Hidden header (e.g. WeChat 8.0.52+): NEVER infer a 1:1 DM from a single
+        // visible left avatar alone, because a group chat with hidden header and only
+        // one visible speaker on screen looks identical. Require an explicit ChatInfo
+        // proof (verifiedPrivateChat) bound to this unbroken foreground window.
+        val verifiedPrivate = normalizeUiText(frame.verifiedPrivateChat)
+        if (verifiedPrivate.isEmpty() || hasTruncatedEllipsis(verifiedPrivate) || isIgnoredChat(verifiedPrivate)) {
+            return null
+        }
         val cleanBot = normalizeUiText(botName)
-        if (isIgnoredChat(owner)) return null
-        if (cleanBot.isNotEmpty() && owner == cleanBot) return null
-        return ResolvedForegroundChat(chat = owner, isGroup = false)
+        if (cleanBot.isNotEmpty() && verifiedPrivate == cleanBot) return null
+        if (distinctLeftAvatars.any { it != verifiedPrivate }) return null
+        return ResolvedForegroundChat(chat = verifiedPrivate, isGroup = false)
     }
 
     /**
@@ -416,7 +433,7 @@ object ForegroundChatObserver {
 
         for (node in messageNodes) {
             val text = normalizeUiText(node.text)
-            if (text.isEmpty() || text in CHROME_TEXTS) continue
+            if (text.isEmpty()) continue
             val posKey = "${node.top}|${node.left}|$text"
             if (!seenPositions.add(posKey)) continue
 
@@ -430,6 +447,7 @@ object ForegroundChatObserver {
 
             val avatar = nearestAvatar(node)
             if (avatar == null) {
+                if (text in CHROME_TEXTS) continue
                 if (node.centerX in centerMinX..centerMaxX) {
                     items.add(TimelineItem(MessageDirection.SYSTEM, "", text))
                 } else if (node.centerX > outgoingMinCenterX && node.left > outgoingMinLeft) {
@@ -523,12 +541,71 @@ object ForegroundChatObserver {
         return emptyList()
     }
 
+    private fun isMentionPrefixBoundary(ch: Char): Boolean {
+        if (ch.isWhitespace() || Character.isSpaceChar(ch) || ch in NORM_WS) return true
+        if (ch.isLetterOrDigit()) return false
+        return ch !in setOf('_', '.', '-', '+', '%')
+    }
+
+    private fun isMentionSuffixBoundary(ch: Char): Boolean =
+        ch.isWhitespace() || Character.isSpaceChar(ch) || ch in NORM_WS
+
+    /**
+     * Exact boundary-aware check for `@botName` inside a foreground group chat bubble.
+     *
+     * Rejects substring collisions such as `@bot2`, `@bot_dev`, `@bot小助手`, email-like
+     * `foo@bot`, and plain-text phrases containing `@我` or `[有人@我]`.
+     */
     fun isGroupMentioned(text: String, botName: String): Boolean {
         val clean = normalizeUiText(text)
-        if (clean.isEmpty()) return false
-        if (clean.contains("[有人@我]") || clean.contains("@我")) return true
         val cleanBot = normalizeUiText(botName)
-        return cleanBot.isNotEmpty() && clean.contains("@$cleanBot")
+        if (clean.isEmpty() || cleanBot.isEmpty()) return false
+        val needle = "@$cleanBot"
+        var searchFrom = 0
+        while (searchFrom <= clean.length - needle.length) {
+            val idx = clean.indexOf(needle, startIndex = searchFrom)
+            if (idx < 0) return false
+            val beforeOk = idx == 0 || isMentionPrefixBoundary(clean[idx - 1])
+            val end = idx + needle.length
+            val afterOk = end == clean.length || isMentionSuffixBoundary(clean[end])
+            if (beforeOk && afterOk) return true
+            searchFrom = idx + 1
+        }
+        return false
+    }
+
+    /**
+     * Decide whether an accessibility event should schedule a foreground WeChat scan
+     * or reset the foreground baseline (including when switching to another controlled
+     * app such as WeCom).
+     */
+    fun classifyAccessibilityEvent(
+        packageName: String?,
+        controlledApps: Set<String>,
+        isWindowStateChanged: Boolean,
+        isContentOrScrollChanged: Boolean,
+        wechatWindowPresent: Boolean,
+    ): ForegroundEventAction {
+        if (packageName.isNullOrEmpty()) return ForegroundEventAction.NONE
+        if (packageName == PrivateShare.WECHAT) {
+            return if (isWindowStateChanged || isContentOrScrollChanged) {
+                ForegroundEventAction.SCHEDULE_SCAN
+            } else {
+                ForegroundEventAction.NONE
+            }
+        }
+        if (packageName in controlledApps) {
+            return if (isWindowStateChanged || !wechatWindowPresent) {
+                ForegroundEventAction.RESET_BASELINE
+            } else {
+                ForegroundEventAction.NONE
+            }
+        }
+        return if (isWindowStateChanged && !wechatWindowPresent) {
+            ForegroundEventAction.RESET_BASELINE
+        } else {
+            ForegroundEventAction.NONE
+        }
     }
 }
 
@@ -537,6 +614,7 @@ object ForegroundChatObserver {
  */
 class ForegroundChatTracker(
     private val deduper: InboundMessageDeduper = ForegroundChatObserver.sharedDeduper,
+    val sessionId: String = UUID.randomUUID().toString().replace("-", "").take(12),
 ) {
     private var activeKey: String? = null
     private var baseline: List<TimelineItem> = emptyList()
@@ -617,6 +695,7 @@ class ForegroundChatTracker(
                     mentioned = mentioned,
                     seq = nextSeq++,
                     observedAtMs = nowMs,
+                    sessionId = sessionId,
                 )
             )
         }

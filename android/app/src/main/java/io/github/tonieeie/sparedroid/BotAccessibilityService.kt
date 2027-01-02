@@ -73,8 +73,7 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     private fun markDisconnected() {
-        cancelForegroundScan()
-        foregroundTracker.reset()
+        resetForegroundObservation()
         ownerFlow.disconnect()
         if (instance === this) instance = null
         Status.accessibilityConnected = false
@@ -82,19 +81,25 @@ class BotAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        cancelForegroundScan()
-        foregroundTracker.reset()
+        resetForegroundObservation()
         ownerFlow.disconnect()
     }
 
     fun notifyCommandBusy() {
         cancelForegroundScan()
         foregroundTracker.onCommandBusy()
+        resetPrivateChatInfoVerification()
     }
 
     fun notifyCommandFinished() {
         cancelForegroundScan()
         foregroundTracker.reset()
+    }
+
+    private fun resetForegroundObservation() {
+        cancelForegroundScan()
+        foregroundTracker.onForegroundLeft()
+        resetPrivateChatInfoVerification()
     }
 
     private fun cancelForegroundScan() {
@@ -123,17 +128,17 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
         if (PrivateShare.WECHAT !in cfg.apps) {
-            foregroundTracker.onForegroundLeft()
+            resetForegroundObservation()
             return
         }
         val selected = selectForegroundTargetWindow(PrivateShare.WECHAT)
         if (selected == null) {
-            foregroundTracker.onForegroundLeft()
+            resetForegroundObservation()
             return
         }
         val root = selected.first
         if (!isChatComposerReady(root)) {
-            foregroundTracker.onForegroundLeft()
+            resetForegroundObservation()
             return
         }
         val frame = buildForegroundChatFrame(root)
@@ -143,6 +148,9 @@ class BotAccessibilityService : AccessibilityService() {
                 put("source", "foreground_a11y")
                 put("foreground_verified", true)
                 put("foreground_seq", emission.seq)
+                if (emission.sessionId.isNotEmpty()) {
+                    put("foreground_session_id", emission.sessionId)
+                }
                 put("package", PrivateShare.WECHAT)
                 put("post_time", emission.observedAtMs)
                 put("chat", emission.chat)
@@ -194,6 +202,15 @@ class BotAccessibilityService : AccessibilityService() {
             allOnScreenNodes.add(item)
             if (n.isVisibleToUser) visibleNodes.add(item)
         }
+        val verifiedPrivateChat = if (
+            lastPrivateChatInfoVerified &&
+            lastPrivateChatInfoWindowId == root.windowId &&
+            !lastPrivateChatInfoChat.isNullOrBlank()
+        ) {
+            lastPrivateChatInfoChat
+        } else {
+            null
+        }
         return ForegroundChatFrame(
             windowId = root.windowId,
             packageName = root.packageName?.toString(),
@@ -205,6 +222,7 @@ class BotAccessibilityService : AccessibilityService() {
             headerTexts = snap.headerTexts,
             topBarTexts = snap.topBarTexts,
             nodes = visibleNodes.ifEmpty { allOnScreenNodes },
+            verifiedPrivateChat = verifiedPrivateChat,
         )
     }
 
@@ -221,17 +239,30 @@ class BotAccessibilityService : AccessibilityService() {
         if (OwnerCapture.active || OwnerLane.local.active) {
             cancelForegroundScan()
             foregroundTracker.onCommandBusy()
+            resetPrivateChatInfoVerification()
             runCatching { ownerFlow.event(e) }.onFailure { ownerFlow.disconnect() }
             return
         }
         val pkg = e.packageName?.toString()
+        val isWindowStateChanged = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val isContentOrScrollChanged =
+            e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+                e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+
         if (pkg !in cfg.apps) {
-            if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
-                pkg != null &&
-                appRoots().none { it.packageName?.toString() == PrivateShare.WECHAT }
-            ) {
-                cancelForegroundScan()
-                foregroundTracker.onForegroundLeft()
+            val action = ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = pkg,
+                controlledApps = cfg.apps,
+                isWindowStateChanged = isWindowStateChanged,
+                isContentOrScrollChanged = isContentOrScrollChanged,
+                wechatWindowPresent = if (isWindowStateChanged) {
+                    appRoots().any { it.packageName?.toString() == PrivateShare.WECHAT }
+                } else {
+                    true
+                },
+            )
+            if (action == ForegroundEventAction.RESET_BASELINE) {
+                resetForegroundObservation()
             }
             return
         }
@@ -243,12 +274,38 @@ class BotAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (pkg == PrivateShare.WECHAT &&
-            (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
-                e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
-        ) {
-            scheduleForegroundScan()
+        val action = ForegroundChatObserver.classifyAccessibilityEvent(
+            packageName = pkg,
+            controlledApps = cfg.apps,
+            isWindowStateChanged = isWindowStateChanged,
+            isContentOrScrollChanged = isContentOrScrollChanged,
+            wechatWindowPresent = if (pkg != PrivateShare.WECHAT && !isWindowStateChanged) {
+                appRoots().any { it.packageName?.toString() == PrivateShare.WECHAT }
+            } else {
+                true
+            },
+        )
+        when (action) {
+            ForegroundEventAction.RESET_BASELINE -> resetForegroundObservation()
+            ForegroundEventAction.SCHEDULE_SCAN -> {
+                if (isWindowStateChanged) {
+                    val cls = e.className?.toString().orEmpty()
+                    val nonChatWechatActivity = cls.startsWith("${PrivateShare.WECHAT}.") &&
+                        !cls.contains("Chatting", ignoreCase = true)
+                    val activeWechat = selectForegroundTargetWindow(PrivateShare.WECHAT)?.first
+                    if (nonChatWechatActivity || activeWechat == null || !isChatComposerReady(activeWechat)) {
+                        resetForegroundObservation()
+                    } else {
+                        if (lastPrivateChatInfoVerified && activeWechat.windowId != lastPrivateChatInfoWindowId) {
+                            resetPrivateChatInfoVerification()
+                        }
+                        scheduleForegroundScan()
+                    }
+                } else {
+                    scheduleForegroundScan()
+                }
+            }
+            ForegroundEventAction.NONE -> Unit
         }
 
         // 侦察模式：每换一个界面，等内容加载完再导出整棵树。执行指令期间不导，免得刷屏。

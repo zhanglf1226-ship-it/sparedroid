@@ -71,6 +71,7 @@ class ForegroundChatObserverTest {
         headerTexts: List<String> = emptyList(),
         topBarTexts: List<String> = headerTexts,
         nodes: List<ChatTextNode> = emptyList(),
+        verifiedPrivateChat: String? = null,
     ): ForegroundChatFrame = ForegroundChatFrame(
         windowId = windowId,
         packageName = packageName,
@@ -82,6 +83,7 @@ class ForegroundChatObserverTest {
         headerTexts = headerTexts,
         topBarTexts = topBarTexts,
         nodes = nodes,
+        verifiedPrivateChat = verifiedPrivateChat,
     )
 
     @Test
@@ -303,9 +305,10 @@ class ForegroundChatObserverTest {
     }
 
     @Test
-    fun hiddenDmHeaderResolvesUniqueLeftAvatarAndFailsClosedOnAmbiguity() {
-        // Hidden DM header with single unique left avatar resolves cleanly.
-        val hiddenDm = frame(
+    fun hiddenHeaderRequiresVerifiedPrivateProofAndNeverMisclassifiesSingleSpeakerGroup() {
+        // Hidden header with a single left avatar and NO ChatInfo proof MUST fail closed
+        // (a group chat with hidden header and one visible speaker looks identical).
+        val unverifiedHidden = frame(
             headerTexts = emptyList(),
             topBarTexts = listOf("返回", "更多信息"),
             nodes = listOf(
@@ -315,21 +318,28 @@ class ForegroundChatObserverTest {
                 outgoingBubble("hello", 560),
             ),
         )
-        val resolved = ForegroundChatObserver.resolveChatFrame(hiddenDm, "Zzzlf")
-        assertEquals(ResolvedForegroundChat("0xFehling", isGroup = false), resolved)
+        assertNull(ForegroundChatObserver.resolveChatFrame(unverifiedHidden, "Zzzlf"))
 
-        // Multiple distinct left avatars with hidden header (unmarked group) -> fail closed!
-        val multiLeft = frame(
+        // With explicit ChatInfo verification for this unbroken window and matching avatar -> resolves as DM.
+        val verifiedHiddenDm = unverifiedHidden.copy(verifiedPrivateChat = "0xFehling")
+        assertEquals(
+            ResolvedForegroundChat("0xFehling", isGroup = false),
+            ForegroundChatObserver.resolveChatFrame(verifiedHiddenDm, "Zzzlf"),
+        )
+
+        // Even with verifiedPrivateChat set, a conflicting left avatar fails closed.
+        val verifiedWithOtherAvatar = frame(
             headerTexts = emptyList(),
             topBarTexts = listOf("返回", "更多信息"),
             nodes = listOf(
-                leftAvatar("Alice", 400),
+                leftAvatar("0xFehling", 400),
                 incomingBubble("hi", 400),
                 leftAvatar("Bob", 560),
                 incomingBubble("yo", 560),
             ),
+            verifiedPrivateChat = "0xFehling",
         )
-        assertNull(ForegroundChatObserver.resolveChatFrame(multiLeft, "Zzzlf"))
+        assertNull(ForegroundChatObserver.resolveChatFrame(verifiedWithOtherAvatar, "Zzzlf"))
 
         // Header name conflicts with left avatar -> fail closed!
         val conflict = frame(
@@ -465,5 +475,169 @@ class ForegroundChatObserverTest {
         val emitted = tracker.observe(f2, "Zzzlf", 2_000L)
         assertEquals(1, emitted.size)
         assertEquals("12:30", emitted[0].text)
+    }
+
+    @Test
+    fun groupMentionRequiresExactTokenBoundaries() {
+        assertTrue(ForegroundChatObserver.isGroupMentioned("@Zzzlf 看下状态", "Zzzlf"))
+        assertTrue(ForegroundChatObserver.isGroupMentioned("@Zzzlf\u2005看下状态", "Zzzlf"))
+        assertTrue(ForegroundChatObserver.isGroupMentioned("@Zzzlf", "Zzzlf"))
+        assertTrue(ForegroundChatObserver.isGroupMentioned("@Alice @Zzzlf 看下", "Zzzlf"))
+        assertTrue(ForegroundChatObserver.isGroupMentioned("你好，@Zzzlf 看看", "Zzzlf"))
+        assertTrue(ForegroundChatObserver.isGroupMentioned("@Zzzlf2 @Zzzlf 看看", "Zzzlf"))
+
+        // Substring collisions, emails, and plain "@我" / "[有人@我]" text MUST NOT match.
+        assertFalse(ForegroundChatObserver.isGroupMentioned("@Zzzlf2 看下状态", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("@Zzzlf_dev 看下状态", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("@Zzzlf小助手 看下状态", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("foo@Zzzlf 看下状态", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("别@我了", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("手机弹了[有人@我]", "Zzzlf"))
+        assertFalse(ForegroundChatObserver.isGroupMentioned("@Zzzlf 看下状态", ""))
+
+        val tracker = ForegroundChatTracker(InboundMessageDeduper())
+        val baseGroup = frame(
+            headerTexts = listOf("研发群(8)"),
+            nodes = listOf(
+                leftAvatar("Alice", 400),
+                groupSenderLabel("Alice", 400),
+                incomingBubble("大家好", 436),
+            ),
+        )
+        assertTrue(tracker.observe(baseGroup, "Zzzlf", 1_000L).isEmpty())
+
+        val falseMention = frame(
+            headerTexts = listOf("研发群(8)"),
+            nodes = baseGroup.nodes + listOf(
+                leftAvatar("Bob", 600),
+                groupSenderLabel("Bob", 600),
+                incomingBubble("@Zzzlf2 别@我了", 636),
+            ),
+        )
+        assertTrue(tracker.observe(falseMention, "Zzzlf", 2_000L).isEmpty())
+    }
+
+    @Test
+    fun incomingMessagesEqualToUiChromeWordsAreNotDropped() {
+        val tracker = ForegroundChatTracker(InboundMessageDeduper())
+        val initial = frame(
+            headerTexts = listOf("0xFehling"),
+            nodes = listOf(
+                leftAvatar("0xFehling", 400),
+                incomingBubble("开始", 400),
+            ),
+        )
+        assertTrue(tracker.observe(initial, "Zzzlf", 1_000L).isEmpty())
+
+        // User sends messages whose exact text matches UI chrome words ("发送", "返回", "Send"),
+        // plus an unanchored floating chrome button ("更多") with no avatar.
+        val next = frame(
+            headerTexts = listOf("0xFehling"),
+            nodes = initial.nodes + listOf(
+                leftAvatar("0xFehling", 560),
+                incomingBubble("发送", 560),
+                leftAvatar("0xFehling", 720),
+                incomingBubble("返回", 720),
+                leftAvatar("0xFehling", 880),
+                incomingBubble("Send", 880),
+                ChatTextNode(
+                    text = "更多",
+                    contentDescription = null,
+                    left = 460,
+                    top = 1500,
+                    right = 620,
+                    bottom = 1560,
+                ),
+            ),
+        )
+        val emitted = tracker.observe(next, "Zzzlf", 2_000L)
+        assertEquals(listOf("发送", "返回", "Send"), emitted.map { it.text })
+    }
+
+    @Test
+    fun switchingToAnotherControlledAppResetsForegroundBaseline() {
+        val controlled = setOf("com.tencent.wework", PrivateShare.WECHAT)
+
+        // Switching from WeChat to WeCom (another controlled app) MUST reset baseline,
+        // even if WeChat window briefly remains present during transition.
+        assertEquals(
+            ForegroundEventAction.RESET_BASELINE,
+            ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = "com.tencent.wework",
+                controlledApps = controlled,
+                isWindowStateChanged = true,
+                isContentOrScrollChanged = false,
+                wechatWindowPresent = true,
+            ),
+        )
+        // Content change in WeCom after WeChat is gone also resets baseline.
+        assertEquals(
+            ForegroundEventAction.RESET_BASELINE,
+            ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = "com.tencent.wework",
+                controlledApps = controlled,
+                isWindowStateChanged = false,
+                isContentOrScrollChanged = true,
+                wechatWindowPresent = false,
+            ),
+        )
+        // SystemUI/IME overlay while WeChat remains present does NOT spuriously reset.
+        assertEquals(
+            ForegroundEventAction.NONE,
+            ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = "com.android.systemui",
+                controlledApps = controlled,
+                isWindowStateChanged = true,
+                isContentOrScrollChanged = false,
+                wechatWindowPresent = true,
+            ),
+        )
+        // Leaving to launcher when WeChat is gone resets baseline.
+        assertEquals(
+            ForegroundEventAction.RESET_BASELINE,
+            ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = "com.android.launcher3",
+                controlledApps = controlled,
+                isWindowStateChanged = true,
+                isContentOrScrollChanged = false,
+                wechatWindowPresent = false,
+            ),
+        )
+        // WeChat content/window events schedule scan.
+        assertEquals(
+            ForegroundEventAction.SCHEDULE_SCAN,
+            ForegroundChatObserver.classifyAccessibilityEvent(
+                packageName = PrivateShare.WECHAT,
+                controlledApps = controlled,
+                isWindowStateChanged = false,
+                isContentOrScrollChanged = true,
+                wechatWindowPresent = true,
+            ),
+        )
+    }
+
+    @Test
+    fun distinctTrackerInstancesEmitDistinctSessionIdsAcrossRestarts() {
+        val t1 = ForegroundChatTracker(InboundMessageDeduper())
+        val t2 = ForegroundChatTracker(InboundMessageDeduper())
+        assertTrue(t1.sessionId.isNotBlank())
+        assertTrue(t2.sessionId.isNotBlank())
+        assertNotEquals(t1.sessionId, t2.sessionId)
+
+        val base = frame(
+            headerTexts = listOf("0xFehling"),
+            nodes = listOf(leftAvatar("0xFehling", 400), incomingBubble("旧消息", 400)),
+        )
+        val next = frame(
+            headerTexts = listOf("0xFehling"),
+            nodes = base.nodes + listOf(leftAvatar("0xFehling", 560), incomingBubble("测试", 560)),
+        )
+        assertTrue(t1.observe(base, "Zzzlf", 1_000L).isEmpty())
+        assertTrue(t2.observe(base, "Zzzlf", 1_000L).isEmpty())
+        val e1 = t1.observe(next, "Zzzlf", 2_000L).single()
+        val e2 = t2.observe(next, "Zzzlf", 3_000L).single()
+        assertEquals(1L, e1.seq)
+        assertEquals(1L, e2.seq)
+        assertNotEquals(e1.sessionId, e2.sessionId)
     }
 }

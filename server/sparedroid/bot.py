@@ -42,6 +42,28 @@ FILE_TTL_S = 72 * 3600
 WECOM, WECHAT = "com.tencent.wework", "com.tencent.mm"
 CHAT_APPS = (WECOM, WECHAT)  # apps whose groups the @mention flow works in (open chat, type, tap Send)
 PHONE_SILENT_AFTER_S = 300
+CROSS_SOURCE_DEDUP_WINDOW_S = 15.0
+
+
+def _contains_bot_mention(text: str, bot_name: str) -> bool:
+    """Boundary-aware check for ``@bot_name`` (rejects ``@bot2`` and ``foo@bot``)."""
+    clean_bot = bot_name.strip()
+    if not text or not clean_bot:
+        return False
+    needle = f"@{clean_bot}"
+    start = 0
+    while True:
+        idx = text.find(needle, start)
+        if idx < 0:
+            return False
+        before_ok = idx == 0 or text[idx - 1].isspace() or (
+            not text[idx - 1].isalnum() and text[idx - 1] not in "_.-+%"
+        )
+        end = idx + len(needle)
+        after_ok = end == len(text) or text[end].isspace()
+        if before_ok and after_ok:
+            return True
+        start = idx + 1
 
 Handler = Callable[[Message, "Bot"], "str | Reply | None"]
 
@@ -74,6 +96,32 @@ class Bot:
         self._alert = alert or self._webhook_alert
         self._sent: dict[str, deque] = {}
         self._recent_media_at: dict[str, float] = {}
+        self._cross_source_dedup: deque[tuple[str, str, str, str, float]] = deque()
+
+    def _is_cross_source_duplicate(self, source: str, chat: str, sender: str, body: str) -> bool:
+        """Consuming 15s cross-source dedup between notification and foreground_a11y mentions."""
+        chat_norm = chat.strip().casefold()
+        sender_norm = sender.strip().casefold()
+        body_norm = norm(body)
+        if not chat_norm or not body_norm:
+            return False
+        now = time.monotonic()
+        cutoff = now - CROSS_SOURCE_DEDUP_WINDOW_S
+        while self._cross_source_dedup and self._cross_source_dedup[0][4] < cutoff:
+            self._cross_source_dedup.popleft()
+        for idx, (entry_source, entry_chat, entry_sender, entry_body, _ts) in enumerate(self._cross_source_dedup):
+            if (
+                entry_source != source
+                and entry_chat == chat_norm
+                and entry_sender == sender_norm
+                and entry_body == body_norm
+            ):
+                del self._cross_source_dedup[idx]
+                return True
+        self._cross_source_dedup.append((source, chat_norm, sender_norm, body_norm, now))
+        while len(self._cross_source_dedup) > 256:
+            self._cross_source_dedup.popleft()
+        return False
 
     # ------------------------------------------------------------------ alerts
 
@@ -181,6 +229,10 @@ class Bot:
     def _on_notification(self, p: dict) -> None:
         chat = p.get("chat") or ""
         app = p.get("package") or "com.tencent.wework"
+        is_fg_source = p.get("source") == "foreground_a11y"
+        if is_fg_source and p.get("foreground_verified") is not True:
+            log.warning("rejected unverified foreground_a11y event from %r", chat)
+            return
         self.store.add_notification(app=app, chat=chat, title=p.get("title") or "",
                                     text=p.get("big_text") or p.get("text") or "", mentioned=bool(p.get("mentioned")))
         if chat and app in CHAT_APPS:
@@ -194,7 +246,7 @@ class Bot:
         texts = [p.get(k) or "" for k in ("text", "big_text", "ticker")]
         if chat and any(("[图片]" in t or "[文件]" in t) for t in texts):
             self._recent_media_at[chat] = time.monotonic()
-        at_bot = bool(self.cfg.bot_name) and any(f"@{self.cfg.bot_name}" in t for t in texts)
+        at_bot = bool(self.cfg.bot_name) and any(_contains_bot_mention(t, self.cfg.bot_name) for t in texts)
         if not (p.get("mentioned") or at_bot):
             if chat and self.cfg.works_in(chat):
                 # Log (briefly) so "someone wrote but the bot ignored it" can be traced later.
@@ -204,11 +256,18 @@ class Bot:
         if not self.cfg.works_in(chat):
             log.info("mentioned in %r, which is not in SPAREDROID_CHATS; ignoring", chat)
             return
-        is_fg_a11y = p.get("source") == "foreground_a11y" and bool(p.get("foreground_verified"))
+        is_fg_a11y = is_fg_source and p.get("foreground_verified") is True
+        if is_fg_a11y and p.get("is_group") is not True:
+            return
         if not p.get("can_reply") and not is_fg_a11y:
             log.warning("notification from %r has no way to open the chat", chat)
             return
-        sender, content = split_notification(p.get("text") or p.get("ticker") or "")
+        sender, content = split_notification(p.get("big_text") or p.get("text") or p.get("ticker") or "")
+        _mention_first, dedup_body = strip_leading_mentions(content, self.cfg.bot_name)
+        source_kind = "foreground_a11y" if is_fg_a11y else "notification"
+        if app == WECHAT and self._is_cross_source_duplicate(source_kind, chat, sender, dedup_body or content):
+            log.info("suppressed cross-source duplicate mention in %r (source=%s)", chat, source_kind)
+            return
         log.info("%s mentioned the bot in %r; reading the chat", sender, chat)
         snap_args: dict = {"chat": chat, "app": app}
         if isinstance(p.get("is_group"), bool):
@@ -237,6 +296,8 @@ class Bot:
             snap_ctx["source"] = "foreground_a11y"
             if p.get("foreground_seq") is not None:
                 snap_ctx["foreground_seq"] = p["foreground_seq"]
+            if p.get("foreground_session_id"):
+                snap_ctx["foreground_session_id"] = p["foreground_session_id"]
         self.store.enqueue("snapshot", snap_args, ttl_s=READ_TTL_S, context=snap_ctx)
 
     def _on_result(self, p: dict) -> None:
