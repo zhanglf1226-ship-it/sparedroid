@@ -373,3 +373,188 @@ def test_send_chat_media_serves_bytes_only_after_phone_fetches_command(make_bot,
     assert cmd["args"]["kind"] == "image"
     assert cmd["args"]["path"] == f"files/{cid}"
     assert bot.file(cid) == payload
+
+
+def test_foreground_a11y_group_mention_enqueues_snapshot_with_allow_search(make_bot):
+    bot, _ = make_bot(apps=(WECHAT,))
+    # Unverified or non-bool foreground_verified (even with can_reply=True) must be rejected.
+    for bad_verified, can_reply in (
+        (False, False),
+        (False, True),
+        (None, True),
+        ("false", False),
+        ("true", False),
+        (1, False),
+    ):
+        bot.handle_events([ev("notification", {
+            "source": "foreground_a11y",
+            "foreground_verified": bad_verified,
+            "package": WECHAT,
+            "chat": CHAT,
+            "is_group": True,
+            "mentioned": True,
+            "can_reply": can_reply,
+            "text": "Alice: @mybot 营业时间是几点",
+        })])
+    assert bot.commands() == []
+
+    # Substring collisions (@mybot2, foo@mybot) must not trigger server-side mention detection.
+    for fake_text in ("Alice: @mybot2 营业时间是几点", "Alice: foo@mybot 营业时间是几点"):
+        bot.handle_events([ev("notification", {
+            "package": WECHAT,
+            "chat": CHAT,
+            "is_group": True,
+            "mentioned": False,
+            "can_reply": True,
+            "text": fake_text,
+        })])
+    assert bot.commands() == []
+
+    # Verified foreground_a11y group mention enqueues snapshot with allow_search=True and is_group=True.
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": True,
+        "foreground_seq": 7,
+        "foreground_session_id": "sess-abc123",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": False,
+        "text": "Alice: @mybot 营业时间是几点",
+    })])
+    [snap] = bot.commands()
+    assert snap["type"] == "snapshot"
+    assert snap["args"]["chat"] == CHAT
+    assert snap["args"]["app"] == WECHAT
+    assert snap["args"]["is_group"] is True
+    assert snap["args"]["allow_search"] is True
+    stored_cmd = bot.store.command(snap["id"])
+    assert stored_cmd["context"]["source"] == "foreground_a11y"
+    assert stored_cmd["context"]["foreground_seq"] == 7
+    assert stored_cmd["context"]["foreground_session_id"] == "sess-abc123"
+
+    # Cross-source duplicate from real notification within 15s is suppressed.
+    bot.handle_events([ev("notification", {
+        "source": "notification",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": True,
+        "text": "[有人@我]Alice : @mybot 营业时间是几点",
+    })])
+    assert bot.commands() == []
+
+    # Consecutive identical group @mention on foreground_a11y IS enqueued.
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": True,
+        "foreground_seq": 8,
+        "foreground_session_id": "sess-abc123",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": False,
+        "text": "Alice: @mybot 营业时间是几点",
+    })])
+    [snap2] = bot.commands()
+    assert snap2["type"] == "snapshot"
+
+    report(bot, snap, screen=screen(BUBBLE))
+    [reply] = bot.commands()
+    assert reply["type"] == "send_text" and reply["args"]["app"] == WECHAT
+
+
+def test_notification_does_not_trust_phone_mentioned_flag_on_collisions(tmp_path):
+    """Even when the phone sends mentioned=True, collisions must not enqueue or leak mentioned=True."""
+    seen_notifications = []
+    alerts = []
+    cfg = Config(
+        token=TOKEN,
+        bot_name="mybot",
+        chats=frozenset({CHAT}),
+        apps=("com.tencent.wework", WECHAT),
+        data_dir=tmp_path,
+    )
+    bot = Bot(
+        cfg,
+        Store(tmp_path / "db.sqlite"),
+        lambda m, b: f"echo:{m.body}",
+        alert=alerts.append,
+        hooks={"on_notification": lambda n, b: seen_notifications.append(n)},
+    )
+
+    collision_samples = (
+        "Alice: @mybot2 营业时间是几点",
+        "Alice: @mybot_dev 营业时间是几点",
+        "Alice: @mybot小助手 营业时间是几点",
+        "Alice: foo@mybot 营业时间是几点",
+        "Alice: @我们 去吃饭",
+        "Alice: @我 看看",
+        "Alice: 别@我了",
+        "Alice: 手机弹了[有人@我]",
+        "[有人@我]Alice : @mybot2 营业时间是几点",
+        "[有人@我]Alice : @mybot_dev 营业时间是几点",
+        "[有人@我]Alice : @我们 去吃饭",
+        "[有人@我]Alice : @我 看看",
+        "",
+    )
+    for text in collision_samples:
+        for flag in (True, "true", "false", 1):
+            bot.handle_events([ev("notification", {
+                "source": "notification",
+                "package": WECHAT,
+                "chat": CHAT,
+                "is_group": True,
+                "mentioned": flag,
+                "can_reply": True,
+                "text": text,
+            })])
+        bot.handle_events([ev("notification", {
+            "source": "foreground_a11y",
+            "foreground_verified": True,
+            "package": WECHAT,
+            "chat": CHAT,
+            "is_group": True,
+            "mentioned": True,
+            "can_reply": False,
+            "text": text,
+        })])
+
+    assert bot.commands() == []
+    assert seen_notifications and all(n.mentioned is False for n in seen_notifications)
+    stored_rows = bot.store.recent_notifications(limit=200)
+    assert stored_rows and all(row["mentioned"] == 0 for row in stored_rows)
+
+    # Verified foreground_a11y DM with mentioned=False stays off the group mention path even if text has @mybot.
+    seen_notifications.clear()
+    bot.handle_events([ev("notification", {
+        "source": "foreground_a11y",
+        "foreground_verified": True,
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": False,
+        "mentioned": False,
+        "can_reply": False,
+        "text": "@mybot 你好",
+    })])
+    assert bot.commands() == []
+    assert len(seen_notifications) == 1 and seen_notifications[0].mentioned is False
+
+    # Exact boundary @mybot (including U+2005 four-per-em space) still succeeds.
+    seen_notifications.clear()
+    bot.handle_events([ev("notification", {
+        "source": "notification",
+        "package": WECHAT,
+        "chat": CHAT,
+        "is_group": True,
+        "mentioned": True,
+        "can_reply": True,
+        "text": "[2条]Alice: @mybot\u2005营业时间是几点",
+    })])
+    [snap] = bot.commands()
+    assert snap["type"] == "snapshot"
+    assert len(seen_notifications) == 1 and seen_notifications[0].mentioned is True
+    assert alerts == []

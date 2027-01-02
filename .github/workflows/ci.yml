@@ -28,7 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - run: ./gradlew assembleDebug --console=plain
+      - run: ./gradlew testDebugUnitTest assembleDebug --console=plain
         working-directory: android
       - uses: actions/upload-artifact@v4
         with:

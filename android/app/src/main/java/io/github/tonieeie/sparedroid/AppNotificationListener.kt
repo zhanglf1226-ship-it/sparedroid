@@ -61,11 +61,10 @@ class AppNotificationListener : NotificationListenerService() {
 
         val cfg = Config(this)
         if (sbn.packageName !in cfg.apps) return
-        val haystack = listOfNotNull(title, text, bigText, ticker)
-        val mentioned = haystack.any { s ->
-            s.contains("[有人@我]") || s.contains("@我") ||
-                (cfg.botName.isNotEmpty() && s.contains("@${cfg.botName}"))
-        }
+        val mentioned = ForegroundChatObserver.isNotificationMentioned(
+            texts = listOfNotNull(text, bigText, ticker),
+            botName = cfg.botName,
+        )
 
         val chat = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString() ?: title
         @Suppress("DEPRECATION")
@@ -83,7 +82,25 @@ class AppNotificationListener : NotificationListenerService() {
             ChatRegistry.put(chat, n.contentIntent, n.actions?.toList() ?: emptyList(), sbn.packageName, registryGroup)
         }
 
+        val nowMs = System.currentTimeMillis()
+        if (chat != null && sbn.packageName == PrivateShare.WECHAT) {
+            val dedupText = bigText ?: text ?: ticker ?: ""
+            val dedupGroup = group ?: mentioned
+            if (!ForegroundChatObserver.sharedDeduper.shouldEmit(
+                    source = InboundSource.NOTIFICATION,
+                    chat = chat,
+                    rawText = dedupText,
+                    isGroup = dedupGroup,
+                    nowMs = nowMs,
+                )
+            ) {
+                Status.lastNotificationAt = nowMs
+                return
+            }
+        }
+
         val payload = JSONObject().apply {
+            put("source", "notification")
             put("key", sbn.key)
             put("package", sbn.packageName)
             put("post_time", sbn.postTime)
@@ -104,7 +121,7 @@ class AppNotificationListener : NotificationListenerService() {
             messagingStyle(ex)?.let { put("messages", it) }
         }
 
-        Status.lastNotificationAt = System.currentTimeMillis()
+        Status.lastNotificationAt = nowMs
         EventQueue.get(this).enqueue("notification", payload, cfg.deviceId)
     }
 
